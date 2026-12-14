@@ -39,6 +39,7 @@ namespace WindowTinter
             _toggleItem = Item("显示主窗口", "双击托盘", new RelayCommand(_toggleWindow));
             var pickItem = Item("拾取目标窗口", "", new RelayCommand(() => _vm.AddWindowCommand.Execute(null)));
             var settingsItem = Item("设置", "", new RelayCommand(() => _vm.OpenSettingsCommand.Execute(null)));
+            var updateItem = Item("检查更新…", "", new RelayCommand(() => _vm.CheckUpdatesCommand.Execute(null)));
             _enableItem = Item("停用", "", new RelayCommand(() => _vm.IsEnabled = !_vm.IsEnabled));
             var exitItem = Item("退出暗幕", "", new RelayCommand(_vm.ExitApplication), danger: true);
 
@@ -51,6 +52,7 @@ namespace WindowTinter
             _menu.Items.Add(_toggleItem);
             _menu.Items.Add(pickItem);
             _menu.Items.Add(settingsItem);
+            _menu.Items.Add(updateItem);
             _menu.Items.Add(new Separator());
             _menu.Items.Add(_enableItem);
             _menu.Items.Add(new Separator());
@@ -69,6 +71,17 @@ namespace WindowTinter
                 ContextMenu = _menu
             };
             _icon.TrayMouseDoubleClick += (_, _) => _toggleWindow();
+            _vm.UpdateFound += OnUpdateFound;
+        }
+
+        /// <summary>后台探测到新版本：气泡提示（不打断用户，也不自动下载）。</summary>
+        private void OnUpdateFound(string version)
+        {
+            try
+            {
+                _icon.ShowBalloonTip("发现新版本 v" + version, "右键托盘图标 →「检查更新…」即可升级。", BalloonIcon.Info);
+            }
+            catch { }
         }
 
         /// <summary>菜单头：logo + 名称 + 实时汇总（设计稿 E 的 232 宽头部）。</summary>
@@ -167,6 +180,7 @@ namespace WindowTinter
 
         public void Dispose()
         {
+            try { _vm.UpdateFound -= OnUpdateFound; } catch { }
             try { _menu.IsOpen = false; } catch { }
             try { _icon.Dispose(); } catch { }
         }

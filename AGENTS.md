@@ -30,6 +30,8 @@ et10.0-windows 需要 SDK 10 及以上（SDK 9 报 NETSDK1045）。
 13. **跨完整性级别静默失败**：目标提权而本程序未提权时设透明度无反应——主动探测 TokenElevation 并提示用户
 14. **第二实例**：命名 Mutex 冲突时，手动启动通过命名事件 `WindowTinter.Wpf.ShowWindow` 唤起已有主窗；带 `/startup` 的重复启动静默退出
 15. **版本号禁止硬编码**：唯一来源是 `WindowTinter.Wpf.csproj` 的 `Version`；窗口标题、标题栏、关于页、托盘提示一律从 `Assembly.GetName().Version` 读取
+16. **更新替换 exe 前必须走正常退出链路**：`MainViewModel.ExitApplication()`（还原 alpha / LAYERED / TOPMOST），不能用 `Environment.Exit`；替换本身由 `update\apply.ps1` 在进程退出后完成，脚本持有 `Local\WindowTinter.UpdateApply` 互斥，复制后要自证 size + sha256 才启动
+17. **在线更新清单固定读 `releases/latest/download/latest.json`**：发版必须同时上传该资产（`release.yml` 自动生成），否则客户端检查更新直接 404；本地联调用环境变量 `WINDOWTINTER_UPDATE_FEED` 指向临时 HTTP 源
 
 ## 约定
 

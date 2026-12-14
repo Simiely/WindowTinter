@@ -1,6 +1,6 @@
 # DEVELOPMENT.md · 开发入口
 
-> 当前版本 **7.5.3（WPF）**。WinForms 时代的源码已从工作区移除（需要时从 git 历史取），
+> 当前版本 **7.5.4（WPF）**。WinForms 时代的源码已从工作区移除（需要时从 git 历史取），
 > 仓库根目录只剩文档与仓库配置，所有构建都在 `WindowTinter.Wpf/` 下进行。
 
 ## 一、按需要读哪份
@@ -25,14 +25,15 @@
 
 | 目录 | 职责 |
 |---|---|
-| `Services/` | Win32 封装与领域服务：`Native`、`BlackPlate`、`TargetTracker`、`SnapshotService`、`Settings`、`Elevation`、`TrayService`、`WindowTheme` |
-| `ViewModels/` | `MainViewModel`（领域逻辑主体）、`TargetViewModel`（单卡状态）、`ObservableObject` |
-| `Views/` | `MainWindow`、`WindowPickerWindow`、`SettingsDialog`、`RenameDialog`、`AboutDialog`、`CardsPanel` |
+| `Services/` | Win32 封装与领域服务：`Native`、`BlackPlate`、`TargetTracker`、`SnapshotService`、`Settings`、`Elevation`、`TrayService`、`WindowTheme`；`Services/Update/` 是在线更新（清单解析 / 下载校验 / 替换脚本） |
+| `ViewModels/` | `MainViewModel`（领域逻辑主体，更新流程在 `MainViewModel.Updates.cs`）、`TargetViewModel`（单卡状态）、`ObservableObject` |
+| `Views/` | `MainWindow`、`WindowPickerWindow`、`SettingsDialog`、`RenameDialog`、`AboutDialog`、`UpdateDialog`、`CardsPanel` |
 
 依赖只有两个：`Hardcodet.NotifyIcon.Wpf 2.0.1`（托盘）、`System.Drawing.Common 6.0.0`（快照位图）。
 **没有** DI 容器、MVVM 框架、日志框架——不要为了"规范"引入它们（理由见 [docs/DECISIONS.md](docs/DECISIONS.md)）。
 
-**没有测试工程**。验证靠构建 + 真机冒烟；改效果相关代码前先读
+单测在 `tests/WindowTinter.Tests/`（xUnit，覆盖纯函数与更新脚本约束）。
+验证靠构建 + 单测 + 真机冒烟；改效果相关代码前先读
 [AGENTS.md](AGENTS.md) 的关键坑（尤其第 2、4 条：WinEvent 回环与 hwnd 复用）。
 
 ## 三、改一个功能的路径

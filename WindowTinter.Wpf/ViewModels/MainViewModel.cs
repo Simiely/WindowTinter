@@ -124,6 +124,9 @@ namespace WindowTinter.ViewModels
 
             InstallWinEventHook();
 
+            // 启动 8 秒后静默探测更新（失败静默、24h 去重、只提示不下载）
+            StartBackgroundUpdateCheck();
+
             SyncUI();
         }
 

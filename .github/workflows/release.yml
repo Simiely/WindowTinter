@@ -172,6 +172,66 @@ jobs:
           path: packaging/WindowTinter-v${{ steps.ver.outputs.version }}-win-x64.zip
           retention-days: 7
 
+      # 在线更新的固定入口：latest.json 随每个正式 Release 发布，
+      # 客户端读 releases/latest/download/latest.json（不依赖额外仓库/分支）。
+      - name: Generate update manifest (latest.json)
+        id: manifest
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $version = "${{ steps.ver.outputs.version }}"
+          $zip = (Resolve-Path "packaging/WindowTinter-v$version-win-x64.zip").Path
+          $size = (Get-Item $zip).Length
+          $sha = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          $url = "https://github.com/Simiely/WindowTinter/releases/download/v$version/WindowTinter-v$version-win-x64.zip"
+
+          # 更新说明取 CHANGELOG 该版本的正文（最多 12 行），给对话框直接显示
+          $lines = Get-Content "CHANGELOG.md"
+          $start = -1
+          for ($i = 0; $i -lt $lines.Count; $i++) {
+            if ($lines[$i] -match ('^##\s+v' + [regex]::Escape($version) + '\b')) { $start = $i; break }
+          }
+          $notes = @()
+          if ($start -ge 0) {
+            for ($i = $start + 1; $i -lt $lines.Count; $i++) {
+              if ($lines[$i] -match '^##\s+v') { break }
+              $line = $lines[$i].Trim()
+              if ($line.Length -eq 0 -or $line.StartsWith("#")) { continue }
+              if ($line.StartsWith("- ")) { $line = $line.Substring(2) }
+              $notes += $line
+              if ($notes.Count -ge 12) { break }
+            }
+          }
+          if ($notes.Count -eq 0) { $notes = @("v$version") }
+
+          $manifest = [ordered]@{
+            schema      = 2
+            app         = "WindowTinter"
+            channel     = "stable"
+            version     = $version
+            min_version = "7.0.0"
+            rollout     = 100
+            revoked     = $false
+            notes       = ($notes -join "`n")
+            pub_date    = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+            platforms   = [ordered]@{
+              "windows-x86_64" = [ordered]@{
+                variant = "win-x64"
+                url     = $url
+                size    = $size
+                sha256  = $sha
+                mirrors = @(
+                  "https://ghproxy.net/$url",
+                  "https://ghfast.top/$url",
+                  "https://gh-proxy.com/$url"
+                )
+              }
+            }
+          }
+          $manifest | ConvertTo-Json -Depth 6 | Set-Content -Path "latest.json" -Encoding utf8NoBOM
+          Get-Content "latest.json"
+          "manifest=latest.json" >> $env:GITHUB_OUTPUT
+
       - name: Create or update GitHub Release
         if: ${{ env.DRY_RUN != 'true' }}
         shell: pwsh
@@ -180,16 +240,17 @@ jobs:
           $tag = "${{ steps.ver.outputs.tag }}"
           $zip = "${{ steps.pkg.outputs.zip }}"
           $notes = "${{ steps.notes.outputs.notes }}"
+          $manifest = "${{ steps.manifest.outputs.manifest }}"
           gh release view $tag *> $null
           if ($LASTEXITCODE -eq 0) {
-            Write-Host "Release $tag already exists; syncing notes and uploading asset with --clobber"
+            Write-Host "Release $tag already exists; syncing notes and uploading assets with --clobber"
             gh release edit $tag --title "$tag · 暗幕 WPF 正式版" --notes-file $notes
             if ($LASTEXITCODE -ne 0) { throw "gh release edit failed" }
-            gh release upload $tag $zip --clobber
+            gh release upload $tag $zip $manifest --clobber
             if ($LASTEXITCODE -ne 0) { throw "gh release upload failed" }
           } else {
             Write-Host "Creating release $tag"
-            gh release create $tag $zip --title "$tag · 暗幕 WPF 正式版" --notes-file $notes --verify-tag
+            gh release create $tag $zip $manifest --title "$tag · 暗幕 WPF 正式版" --notes-file $notes --verify-tag
             if ($LASTEXITCODE -ne 0) { throw "gh release create failed" }
           }
           gh release view $tag --json url,assets

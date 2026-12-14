@@ -32,6 +32,7 @@ namespace WindowTinter.ViewModels
         public RelayCommand RestoreGlobalCommand { get; private set; }     // 卡片「恢复全局」
         public RelayCommand ResetAllToGlobalCommand { get; private set; }  // 全局面板「全部恢复跟随全局」
         public RelayCommand ResetDefaultsCommand { get; private set; }     // 设置「恢复默认」
+        public RelayCommand CheckUpdatesCommand { get; private set; }      // 检查更新（托盘 / 关于页）
 
         private void BuildCommands()
         {
@@ -45,6 +46,7 @@ namespace WindowTinter.ViewModels
             RestoreGlobalCommand = new RelayCommand(RestoreGlobalForSelected);
             ResetAllToGlobalCommand = new RelayCommand(ResetAllToGlobal);
             ResetDefaultsCommand = new RelayCommand(ResetGlobalDefaults);
+            CheckUpdatesCommand = new RelayCommand(CheckForUpdatesInteractive);
         }
 
         private void ShowSettings()
@@ -114,6 +116,8 @@ namespace WindowTinter.ViewModels
         {
             var dlg = new AboutDialog { Owner = Application.Current.MainWindow };
             dlg.ShowDialog();
+            // 关于页的「检查更新」在对话框关闭后再进更新流程，避免模态嵌套
+            if (dlg.CheckUpdatesRequested) CheckForUpdatesInteractive();
         }
     }
 }

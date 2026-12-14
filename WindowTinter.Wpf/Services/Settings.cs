@@ -68,6 +68,10 @@ namespace WindowTinter
         public bool StartWithWindows { get; set; } = false;
         public bool MinimizeToTray { get; set; } = true;
         public bool BackdropBlackPlate { get; set; } = true;
+        // 在线更新：启动后静默检查（只提示不下载）；最近一次检查时间（UTC）；用户跳过的版本
+        public bool CheckUpdatesOnStartup { get; set; } = true;
+        public DateTime? LastUpdateCheckUtc { get; set; }
+        public string SkippedVersion { get; set; } = "";
         // 窗口状态（关闭时保存最终位置/尺寸/最大化，下次启动恢复）
         public double WindowLeft { get; set; } = -1;
         public double WindowTop { get; set; } = -1;

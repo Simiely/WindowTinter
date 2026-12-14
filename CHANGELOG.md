@@ -3,6 +3,31 @@
 > 按版本从新到旧。开发入口见 [DEVELOPMENT.md](DEVELOPMENT.md)；更早的问题记录见 [docs/history/](docs/history/README.md)。
 > 版本号说明：WPF 重写阶段内部曾以「v11」指代；自 7.2.0 起统一使用 csproj 里的语义化版本。
 
+## v7.5.5 — 2026-12-14
+
+### 版本发布（用于在线更新端到端验证）
+
+- 程序行为与 7.5.4 完全一致；本次发布只用于验证「7.5.4 客户端 → 检查更新 → 下载校验 → 重启替换 → 7.5.5」整条链路
+- Release 同时上传 `latest.json` 与 `WindowTinter-v7.5.5-win-x64.zip`，`latest.json` 的 `url` / `size` / `sha256` 与 zip 一致
+
+## v7.5.4 — 2026-12-14
+
+### 新功能（在线更新）
+
+- **手动检查更新**：设置面板底栏（打开即见）、托盘菜单与「关于」都有「检查更新…」，读本仓库 Release 的固定资产 `latest.json`（`releases/latest/download/latest.json`），显示新版本号与更新说明；已是最新、检查失败、超时都有明确状态
+- **下载与校验**：直链失败自动切 3 个镜像（ghproxy.net / ghfast.top / gh-proxy.com）；包大小与 sha256 双校验，校验不过不进入安装
+- **安装**：生成独立 PowerShell 替换脚本，正常退出后替换 exe 并重启。脚本约束：单实例互斥（`Local\WindowTinter.UpdateApply`）、等旧进程退出再强杀、备份 `WindowTinter.exe.bak`、复制后自证大小与 sha256、启动重试 3 次 + explorer 兜底、失败回滚旧 exe；重启透传原命令行参数（`/startup` 自启不弹窗）
+- **退出必须走还原链路**：安装前调用 `MainViewModel.ExitApplication`（而非 `Environment.Exit`），先把目标窗口 alpha / LAYERED / TOPMOST 还原，避免更新后残留半透明
+- **启动静默探测**：启动 8 秒后检查一次（5 秒超时、失败静默、24 小时去重、记录 `LastUpdateCheckUtc`），有新版本只弹托盘气泡提示，不自动下载
+
+### 发布
+
+- `release.yml` 打包后生成 `latest.json`（version / url / size / sha256 / mirrors / notes / pub_date）并随 Release 上传，客户端无需额外仓库与分支
+
+### 测试
+
+- 新增更新模块单测 34 例（总 56 例）：版本比较（1.9 < 1.10、v 前缀、+build / -preview 后缀）、清单解析容错（schema 2 与 assets 回退）、清单地址覆盖白名单、替换脚本关键约束（互斥 / 自证 / 回滚 / 参数透传）
+
 ## v7.5.3 — 2026-12-14
 
 ### 性能（拖动/缩放跟随）

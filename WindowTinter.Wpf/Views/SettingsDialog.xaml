@@ -98,6 +98,7 @@
                 <Grid>
                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                         <Button Content="配置文件夹" Style="{StaticResource LinkButton}" Command="{Binding OpenConfigFolderCommand}"/>
+                        <Button Content="检查更新" Style="{StaticResource LinkButton}" Margin="8,0,0,0" Click="OnCheckUpdatesClick"/>
                         <Button Content="关于" Style="{StaticResource LinkButton}" Margin="8,0,0,0" Command="{Binding AboutCommand}"/>
                     </StackPanel>
                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">

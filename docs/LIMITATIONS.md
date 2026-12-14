@@ -1,6 +1,6 @@
 # 已知限制与不支持项
 
-> 对应版本 7.5.0。分三类：**代码里明确不支持**、**受 Windows 机制限制**、**尚未验证**。不要把「未验证」当成「支持」。
+> 对应版本 7.5.4。分三类：**代码里明确不支持**、**受 Windows 机制限制**、**尚未验证**。不要把「未验证」当成「支持」。
 
 ## 1. 明确不支持 / 未实现
 
@@ -10,8 +10,10 @@
 | 任务栏压暗 | 拾取器排除 `Shell_TrayWnd` / `Shell_SecondaryTrayWnd` | 同上 |
 | 全局热键 | 没有 `RegisterHotKey`；快捷键只在主窗口有焦点时生效 | `Views/MainWindow.xaml.cs` 的 `PreviewKeyDown` |
 | 圆角快捷键同步到卡片/对话框 | 快捷键只改主窗轮廓（`Corner*`）；卡片、空态、关于/设置对话框固定 `CornerRadius=23` | XAML 中硬编码 23 |
-| 自动更新 / 安装器 | 无。升级靠替换 exe | — |
+| 安装器 / 增量更新 / 签名校验 | 在线更新只做**整包替换**（下载 zip → 校验 → 重启换 exe）；没有安装器、增量 diff 与代码签名校验 | `Services/Update/`、`Views/UpdateDialog.xaml` |
 | 逐像素压暗（借用目标的分层表面做 ULW AlphaBlend） | 不做。目标窗口的 `WS_EX_LAYERED` 表面在被压暗进程之外，跨进程无法接管其位图；`UpdateLayeredWindow` 只用于自绘黑底板。压暗始终是「整窗 alpha + 底板压黑」 | `Services/EffectApplier.cs`、`Services/BlackPlate.cs` |
+
+在线更新（7.5.4）的边界：只认**单点清单** `releases/latest/download/latest.json`，没有灰度/回滚通道；安装目录必须可写（`Program Files` 下复制会失败并回滚旧 exe）；安装前会还原所有目标窗口的 alpha / LAYERED / TOPMOST，重启后再按配置重新绑定，若重启与回滚都失败需手动解压 zip 覆盖（日志 `update\update.log`）。
 
 ## 2. 受 Windows 机制限制
 
