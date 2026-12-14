@@ -92,6 +92,24 @@ namespace WindowTinter.Tests
         }
 
         [Fact]
+        public void Parse_DuplicateTargets_DedupedAndNeedsSave()
+        {
+            const string json = @"{
+  ""Targets"": [
+    { ""ProcessName"": ""Weixin"", ""WindowTitle"": ""微信"" },
+    { ""ProcessName"": ""weixin"", ""WindowTitle"": ""微信"" },
+    { ""ProcessName"": ""Weixin"", ""WindowTitle"": ""文件传输助手"" }
+  ]
+}";
+
+            var s = Settings.Parse(json, out bool needsSave);
+
+            // 重复条目会让第二张卡永远「待激活」：解析期去重，保留语义上不同的条目
+            Assert.Equal(2, s.Targets.Count);
+            Assert.True(needsSave);
+        }
+
+        [Fact]
         public void Parse_OutOfRangeValues_AreClamped()
         {
             const string json = @"{

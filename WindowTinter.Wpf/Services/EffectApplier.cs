@@ -1,5 +1,4 @@
 using System;
-using System.Diagnostics;
 
 namespace WindowTinter
 {
@@ -83,10 +82,10 @@ namespace WindowTinter
                     0, 0, 0, 0,
                     Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE))
                 {
-                    Debug.WriteLine($"SetTargetTopmost({topmost}) failed for 0x{hwnd:X}");
+                    Diag.Log($"SetTargetTopmost({topmost}) failed for 0x{hwnd:X}");
                 }
             }
-            catch (Exception ex2) { Debug.WriteLine($"SetTargetTopmost failed for 0x{hwnd:X}: {ex2.Message}"); }
+            catch (Exception ex2) { Diag.Log($"SetTargetTopmost failed for 0x{hwnd:X}: {ex2.Message}"); }
         }
 
         /// <summary>把目标窗口一次性带到 Z 序顶部（不激活、不抢焦点）。仅选中/指定目标那一刻调用。</summary>
@@ -98,7 +97,7 @@ namespace WindowTinter
                 Native.SetWindowPos(hwnd, Native.HWND_TOP, 0, 0, 0, 0,
                     Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE);
             }
-            catch (Exception ex) { Debug.WriteLine($"BringTargetToTop failed for 0x{hwnd:X}: {ex.Message}"); }
+            catch (Exception ex) { Diag.Log($"BringTargetToTop failed for 0x{hwnd:X}: {ex.Message}"); }
         }
 
         /// <summary>设置目标窗口整体透明度（原样搬）。</summary>
@@ -115,14 +114,14 @@ namespace WindowTinter
                     if (hasLayered && !originallyLayered)
                     {
                         if (Native.SetWindowLongPtr(hwnd, Native.GWL_EXSTYLE, (IntPtr)(ex & ~Native.WS_EX_LAYERED)) == IntPtr.Zero)
-                            Debug.WriteLine($"SetWindowLongPtr(clear LAYERED) failed for 0x{hwnd:X}");
+                            Diag.Log($"SetWindowLongPtr(clear LAYERED) failed for 0x{hwnd:X}");
                         Native.RedrawWindow(hwnd, IntPtr.Zero, IntPtr.Zero,
                             Native.RDW_INVALIDATE | Native.RDW_ERASE | Native.RDW_FRAME | Native.RDW_ALLCHILDREN);
                     }
                     else if (hasLayered)
                     {
                         if (!Native.SetLayeredWindowAttributes(hwnd, 0, 255, Native.LWA_ALPHA))
-                            Debug.WriteLine($"SetLayeredWindowAttributes(255) failed for 0x{hwnd:X}");
+                            Diag.Log($"SetLayeredWindowAttributes(255) failed for 0x{hwnd:X}");
                         Native.InvalidateRect(hwnd, IntPtr.Zero, true);
                     }
                 }
@@ -130,13 +129,13 @@ namespace WindowTinter
                 {
                     if (!hasLayered &&
                         Native.SetWindowLongPtr(hwnd, Native.GWL_EXSTYLE, (IntPtr)(ex | Native.WS_EX_LAYERED)) == IntPtr.Zero)
-                        Debug.WriteLine($"SetWindowLongPtr(set LAYERED) failed for 0x{hwnd:X}");
+                        Diag.Log($"SetWindowLongPtr(set LAYERED) failed for 0x{hwnd:X}");
                     if (!Native.SetLayeredWindowAttributes(hwnd, 0, alpha, Native.LWA_ALPHA))
-                        Debug.WriteLine($"SetLayeredWindowAttributes({alpha}) failed for 0x{hwnd:X}");
+                        Diag.Log($"SetLayeredWindowAttributes({alpha}) failed for 0x{hwnd:X}");
                     Native.InvalidateRect(hwnd, IntPtr.Zero, true);
                 }
             }
-            catch (Exception ex2) { Debug.WriteLine($"SetTargetAlpha failed for 0x{hwnd:X}: {ex2.Message}"); }
+            catch (Exception ex2) { Diag.Log($"SetTargetAlpha failed for 0x{hwnd:X}: {ex2.Message}"); }
         }
 
         /// <summary>绑定前捕获原始 ExStyle / alpha / topmost。失败只标记 StateCaptured=false，释放时回退旧逻辑。</summary>
@@ -165,7 +164,7 @@ namespace WindowTinter
             catch (Exception ex)
             {
                 entry.StateCaptured = false;
-                Debug.WriteLine($"CaptureOriginalState failed for 0x{h:X}: {ex.Message}");
+                Diag.Log($"CaptureOriginalState failed for 0x{h:X}: {ex.Message}");
             }
         }
 
@@ -214,7 +213,7 @@ namespace WindowTinter
             }
             catch (Exception ex2)
             {
-                Debug.WriteLine($"RestoreTargetState failed for 0x{h:X}: {ex2.Message}");
+                Diag.Log($"RestoreTargetState failed for 0x{h:X}: {ex2.Message}");
             }
         }
     }

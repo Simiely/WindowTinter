@@ -44,9 +44,33 @@ namespace WindowTinter
         }
 
         public static void Log(string where, Exception ex)
-            => Log(ex == null
-                ? $"{where}: (no exception object)"
-                : $"{where}: {ex.GetType().Name}: {ex.Message}");
+        {
+            if (ex == null) { Log($"{where}: (no exception object)"); return; }
+            string head = $"{where}: {ex.GetType().Name}: {ex.Message}";
+            if (ex.InnerException != null)
+                head += $" / inner: {ex.InnerException.GetType().Name}: {ex.InnerException.Message}";
+            string frames = FirstFrames(ex, 4);
+            Log(frames.Length == 0 ? head : $"{head} | {frames}");
+        }
+
+        /// <summary>取前 N 帧「类型.方法」：只写 message 的日志在生产里定位不到行，等于没记。</summary>
+        private static string FirstFrames(Exception ex, int count)
+        {
+            try
+            {
+                var st = new System.Diagnostics.StackTrace(ex, false);
+                var sb = new StringBuilder();
+                for (int i = 0; i < st.FrameCount && i < count; i++)
+                {
+                    var m = st.GetFrame(i)?.GetMethod();
+                    if (m == null) continue;
+                    if (sb.Length > 0) sb.Append(" <- ");
+                    sb.Append(m.DeclaringType?.Name).Append('.').Append(m.Name);
+                }
+                return sb.ToString();
+            }
+            catch { return ""; }
+        }
 
         private static void Rotate()
         {

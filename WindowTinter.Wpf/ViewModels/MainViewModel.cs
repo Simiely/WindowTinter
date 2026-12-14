@@ -68,7 +68,8 @@ namespace WindowTinter.ViewModels
         // ── 自动重绑退避计数 ──
         private int _autoBindTicks;
 
-        private bool _elevationWarned;
+        // 提权提示按 hwnd 记：同一窗口不重复弹；目标被提权重启（hwnd 变化）会再提示一次
+        private readonly HashSet<IntPtr> _elevationWarned = new HashSet<IntPtr>();
 
         /// <summary>静默启动（/startup）：启动绑定阶段不弹模态框，避免开机被提权警告打断；窗口打开后复位。</summary>
         public bool SilentStartup { get; set; }
@@ -173,12 +174,13 @@ namespace WindowTinter.ViewModels
 
             if (refreshUI) SyncUI();
 
-            if (!SilentStartup && !_elevationWarned && !Elevation.IsCurrentProcessElevated())
+            if (!SilentStartup && !_elevationWarned.Contains(h) && !Elevation.IsCurrentProcessElevated())
             {
                 bool? elevated = Elevation.IsTargetElevated(h);
                 if (elevated == true)
                 {
-                    _elevationWarned = true;
+                    if (_elevationWarned.Count > 64) _elevationWarned.Clear(); // 长跑上限：hwnd 会随重启变化
+                    _elevationWarned.Add(h);
                     MessageBox.Show("目标窗口以管理员身份运行，而本程序不是。请右键“以管理员身份运行”本程序。",
                         "无法修改此窗口透明度", MessageBoxButton.OK, MessageBoxImage.Warning);
                 }

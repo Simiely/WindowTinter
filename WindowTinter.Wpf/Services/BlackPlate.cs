@@ -1,5 +1,4 @@
 using System;
-using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
@@ -82,7 +81,7 @@ namespace WindowTinter
                 ClassName, "WindowTinter.BlackPlate", WS_POPUP,
                 0, 0, 1, 1, IntPtr.Zero, IntPtr.Zero, _hInstance, IntPtr.Zero);
             if (_hwnd == IntPtr.Zero)
-                Debug.WriteLine("BlackPlate.CreateWindowEx failed: plate window not created");
+                Diag.Log("BlackPlate.CreateWindowEx failed: plate window not created");
         }
 
         /// <summary>
@@ -94,7 +93,7 @@ namespace WindowTinter
         {
             // 摆板失败不得抛到 UI 线程（事件回调/轮询都在 UI 线程）
             try { AlignBehindCore(targetHandle, r); }
-            catch (Exception ex) { Debug.WriteLine($"BlackPlate.AlignBehind failed: {ex.Message}"); }
+            catch (Exception ex) { Diag.Log($"BlackPlate.AlignBehind failed: {ex.Message}"); }
         }
 
         private void AlignBehindCore(IntPtr targetHandle, Native.RECT r)
@@ -116,7 +115,7 @@ namespace WindowTinter
                 x, y, w, h,
                 Native.SWP_NOACTIVATE | Native.SWP_SHOWWINDOW))
             {
-                Debug.WriteLine($"BlackPlate.SetWindowPos failed: hwnd=0x{_hwnd:X} target=0x{targetHandle:X} rect=({x},{y},{w},{h})");
+                Diag.Log($"BlackPlate.SetWindowPos failed: hwnd=0x{_hwnd:X} target=0x{targetHandle:X} rect=({x},{y},{w},{h})");
                 return; // 位置没落下去，不写缓存，下次继续尝试
             }
             _isShown = true;
@@ -140,12 +139,12 @@ namespace WindowTinter
                     Native.SWP_HIDEWINDOW | Native.SWP_NOZORDER | Native.SWP_NOACTIVATE);
                 if (!ok)
                 {
-                    Debug.WriteLine($"BlackPlate.HidePlate failed: hwnd=0x{_hwnd:X}");
+                    Diag.Log($"BlackPlate.HidePlate failed: hwnd=0x{_hwnd:X}");
                     return; // 保留 _isShown，下次轮询/事件再试
                 }
                 _isShown = false;
             }
-            catch (Exception ex) { Debug.WriteLine($"BlackPlate.HidePlate failed: {ex.Message}"); }
+            catch (Exception ex) { Diag.Log($"BlackPlate.HidePlate failed: {ex.Message}"); }
         }
 
         /// <summary>通过 SetWindowRgn 裁剪窗口形状。radius=0 恢复全矩形；radius&gt;0 圆角矩形。</summary>
@@ -163,7 +162,13 @@ namespace WindowTinter
 
             if (hrgn != IntPtr.Zero)
             {
-                Native.SetWindowRgn(_hwnd, hrgn, true);
+                if (Native.SetWindowRgn(_hwnd, hrgn, true) == 0)
+                {
+                    // 失败时区域仍归调用方，不删就泄漏；不写缓存，下次几何变化再重试
+                    Diag.Log($"BlackPlate.SetWindowRgn failed: hwnd=0x{_hwnd:X} {w}x{h} r={clamped}");
+                    Native.DeleteObject(hrgn);
+                    return;
+                }
                 (_rgnW, _rgnH, _rgnRadius) = (w, h, clamped); // 区域句柄所有权已移交系统，不手动释放
             }
         }
@@ -209,7 +214,7 @@ namespace WindowTinter
                     ref ptDst, ref sz, hdcMem, ref ptSrc,
                     0, ref blend, Native.ULW_ALPHA))
                 {
-                    Debug.WriteLine($"BlackPlate.UpdateLayeredWindow failed: hwnd=0x{_hwnd:X} rect=({w},{h})");
+                    Diag.Log($"BlackPlate.UpdateLayeredWindow failed: hwnd=0x{_hwnd:X} rect=({w},{h})");
                 }
             }
             finally

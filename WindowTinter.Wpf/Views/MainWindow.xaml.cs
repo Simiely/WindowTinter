@@ -86,6 +86,11 @@ namespace WindowTinter.Views
         /// 圆角收口：根 Border 画外轮廓与 1px 描边，根内容 Grid 按内圆角裁切，
         /// 避免标题栏/底栏的矩形底色越过 1px 弧线。最大化时切直角并取消裁切。
         /// </summary>
+        // Clip 缓存：SizeChanged 也会被非窗口尺寸的布局变化触发，参数没变就不重建几何对象
+        private double _lastClipW = -1, _lastClipH = -1, _lastClipInset = -1;
+        private int _lastClipRadius = -1;
+        private bool _lastClipMaximized;
+
         private void UpdateFrameClip()
         {
             if (RootFrame == null || RootContent == null) return;
@@ -94,14 +99,24 @@ namespace WindowTinter.Views
 
             double w = RootContent.ActualWidth, h = RootContent.ActualHeight;
             double inset = maximized ? 0 : _cornerInset;
-            if (maximized || w <= 0 || h <= 0 || w - inset * 2 <= 0 || h - inset * 2 <= 0)
+
+            bool same = Math.Abs(w - _lastClipW) < 0.5 && Math.Abs(h - _lastClipH) < 0.5
+                && inset == _lastClipInset && _cornerClip == _lastClipRadius
+                && maximized == _lastClipMaximized;
+            if (!same)
             {
-                RootContent.Clip = null;
-            }
-            else
-            {
-                RootContent.Clip = new RectangleGeometry(
-                    new Rect(inset, inset, w - inset * 2, h - inset * 2), _cornerClip, _cornerClip);
+                _lastClipW = w; _lastClipH = h; _lastClipInset = inset;
+                _lastClipRadius = _cornerClip; _lastClipMaximized = maximized;
+
+                if (maximized || w <= 0 || h <= 0 || w - inset * 2 <= 0 || h - inset * 2 <= 0)
+                {
+                    RootContent.Clip = null;
+                }
+                else
+                {
+                    RootContent.Clip = new RectangleGeometry(
+                        new Rect(inset, inset, w - inset * 2, h - inset * 2), _cornerClip, _cornerClip);
+                }
             }
 
             ApplyOuterRegion(maximized);

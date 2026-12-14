@@ -18,6 +18,9 @@ namespace WindowTinter
         public readonly Action<string> OnFail;
         public readonly Action OnDone;
 
+        /// <summary>入队时刻：排队等待也计入超时，否则前面的任务挂死会让后面的请求永远等不到超时。</summary>
+        public readonly long EnqueuedMs;
+
         private int _done;
         private int _timedOut;
 
@@ -30,7 +33,10 @@ namespace WindowTinter
             OnSuccess = onSuccess;
             OnFail = onFail;
             OnDone = onDone;
+            EnqueuedMs = Environment.TickCount64;
         }
+
+        public long AgeMs => Environment.TickCount64 - EnqueuedMs;
 
         public bool TimedOut => Volatile.Read(ref _timedOut) != 0;
         public void MarkTimedOut() => Volatile.Write(ref _timedOut, 1);
@@ -51,15 +57,20 @@ namespace WindowTinter
     /// 队列容量 1 时「刷新全部快照」只有 1 个在跑 + 1 个排队，其余目标直接被丢弃
     /// （点了按钮没反应），所以放到 8：手动刷新一次最多排入「目标数」条请求，8 覆盖典型规模并留余量。
     /// 同一 hwnd 在排队/执行期间不重复入队（连点 ⟳ 不会堆积），队列因此天然有界于目标数。
+    /// 超时分两层：正在跑的按「开始执行」计时，排队中的按「入队」计时——只盯正在跑的那一个，
+    /// 会让前面任务挂死时后面的请求永远等不到超时（spinner 永转、in-flight 永不清）。
+    /// 超时过的 hwnd 进 60 s 冷却，避免用户连点把任务反复塞给一个已经挂死的窗口。
     /// </summary>
     internal sealed class SnapshotWorker : IDisposable
     {
         private const int TimeoutMs = 3000;
         private const int QueueCapacity = 8;
+        private const int CooldownMs = 60_000;
 
         private readonly BlockingCollection<SnapshotRequest> _queue = new BlockingCollection<SnapshotRequest>(QueueCapacity);
         private readonly object _gate = new object();
         private readonly HashSet<IntPtr> _pending = new HashSet<IntPtr>();
+        private readonly Dictionary<IntPtr, long> _cooldownUntil = new Dictionary<IntPtr, long>();
         private readonly Thread _thread;
         private readonly Timer _watchdog;
         private SnapshotRequest _current;
@@ -72,13 +83,19 @@ namespace WindowTinter
             _watchdog = new Timer(CheckTimeout, null, 500, 500);
         }
 
-        /// <summary>入队（队列满或同一 hwnd 已在排队/执行时返回 false，调用方负责撤销 in-flight 标记）。</summary>
+        /// <summary>入队（队列满、同一 hwnd 已在排队/执行、或该 hwnd 处于超时冷却时返回 false）。</summary>
         public bool TryQueue(SnapshotRequest request)
         {
             if (request == null || _queue.IsAddingCompleted) return false;
 
+            long now = Environment.TickCount64;
             lock (_gate)
             {
+                if (_cooldownUntil.TryGetValue(request.Hwnd, out long until))
+                {
+                    if (now < until) return false;   // 刚超时过：别再塞给同一个卡住的窗口
+                    _cooldownUntil.Remove(request.Hwnd);
+                }
                 if (!_pending.Add(request.Hwnd)) return false; // 同一目标已有请求在排队/执行
             }
 
@@ -92,6 +109,24 @@ namespace WindowTinter
         private void Forget(SnapshotRequest job)
         {
             lock (_gate) _pending.Remove(job.Hwnd);
+        }
+
+        private void SetCooldown(IntPtr hwnd, long now)
+        {
+            lock (_gate)
+            {
+                if (_cooldownUntil.Count > 32)
+                {
+                    foreach (var k in new List<IntPtr>(_cooldownUntil.Keys))
+                        if (_cooldownUntil[k] <= now) _cooldownUntil.Remove(k);
+                }
+                _cooldownUntil[hwnd] = now + CooldownMs;
+            }
+        }
+
+        private void ClearCooldown(IntPtr hwnd)
+        {
+            lock (_gate) _cooldownUntil.Remove(hwnd);
         }
 
         private void Loop()
@@ -109,6 +144,7 @@ namespace WindowTinter
                     finally
                     {
                         lock (_gate) { _current = null; }
+                        if (!job.TimedOut) ClearCooldown(job.Hwnd); // 抓成功说明窗口没卡，解除冷却
                         Forget(job);
                         job.DoneOnce();
                     }
@@ -150,16 +186,36 @@ namespace WindowTinter
 
         private void CheckTimeout(object _)
         {
+            long now = Environment.TickCount64;
+
+            // 1) 正在跑的任务：从开始执行算超时
             SnapshotRequest job;
             long started;
             lock (_gate) { job = _current; started = _currentStartMs; }
-            if (job == null || job.TimedOut) return;
-            if (Environment.TickCount64 - started < TimeoutMs) return;
+            if (job != null && !job.TimedOut && now - started >= TimeoutMs)
+                Expire(job, now, "timeout");
 
+            // 2) 排队中的任务：从入队算超时。不做这一步的话，前面任务挂死会让后面所有请求
+            //    永远轮不到成为 current、永远等不到超时（spinner 永转、in-flight 永不清）。
+            SnapshotRequest[] waiting;
+            try { waiting = _queue.ToArray(); }
+            catch (ObjectDisposedException) { return; }
+            foreach (var q in waiting)
+            {
+                if (q == null || q.TimedOut) continue;
+                if (now - q.EnqueuedMs < TimeoutMs) continue;
+                Expire(q, now, "queue-timeout");
+            }
+        }
+
+        /// <summary>超时收尾：标记 → 回调失败 → 解除占用 → 记录冷却 → 只会触发一次的 OnDone。</summary>
+        private void Expire(SnapshotRequest job, long now, string reason)
+        {
             job.MarkTimedOut();
-            Diag.Log($"snapshot timeout >{TimeoutMs}ms hwnd=0x{job.Hwnd.ToInt64():X}");
-            Safe(() => job.OnFail?.Invoke("timeout"));
-            Forget(job);      // 超时后允许同一目标重试（原调用可能仍卡在 PrintWindow 里，但那只是后台串行代价）
+            Diag.Log($"snapshot {reason} >{TimeoutMs}ms hwnd=0x{job.Hwnd.ToInt64():X}");
+            Safe(() => job.OnFail?.Invoke(reason));
+            Forget(job);
+            if (reason == "timeout") SetCooldown(job.Hwnd, now); // 排队超时不代表窗口卡死，不冷却
             job.DoneOnce(); // 立即解除 UI 侧 in-flight / 停 spinner
         }
 

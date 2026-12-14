@@ -2,6 +2,7 @@
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
@@ -22,6 +23,8 @@ namespace WindowTinter
         protected override void OnStartup(StartupEventArgs e)
         {
             InstallGlobalHandlers();
+            InstallBindingTrace();
+            StartWatchdog();
             Diag.Log($"startup: args=[{string.Join(" ", e.Args)}]");
 
             // 必须在任何窗口创建前：启用进程级深色模式（决定 Win32 原生托盘菜单是否跟随系统深色）
@@ -85,6 +88,80 @@ namespace WindowTinter
             })
             { IsBackground = true, Name = "WindowTinter.ShowWindowListener" };
             listener.Start();
+        }
+
+        // ── 运行时看门狗：UI 卡顿 + 资源采样（让"稳定"有数据，而不是等用户报障）──
+        private DispatcherTimer _watchdog;
+        private long _lastBeatMs;
+        private long _sampleStartMs;
+        private TimeSpan _sampleStartCpu;
+
+        private void StartWatchdog()
+        {
+            _lastBeatMs = Environment.TickCount64;
+            _sampleStartMs = _lastBeatMs;
+            _sampleStartCpu = Process.GetCurrentProcess().TotalProcessorTime;
+
+            // Background 优先级：UI 线程忙时心跳会被推迟，推迟量就是卡顿量（不额外占用前台时间片）
+            _watchdog = new DispatcherTimer(DispatcherPriority.Background)
+            {
+                Interval = TimeSpan.FromSeconds(1)
+            };
+            _watchdog.Tick += (_, _) => Beat();
+            _watchdog.Start();
+        }
+
+        private void Beat()
+        {
+            long now = Environment.TickCount64;
+            long lag = now - _lastBeatMs - 1000;
+            _lastBeatMs = now;
+            if (lag >= 1000) Diag.Log($"ui-stall {lag} ms");
+
+            long window = now - _sampleStartMs;
+            if (window < 600_000) return; // 每 10 分钟一行资源曲线
+
+            try
+            {
+                var p = Process.GetCurrentProcess();
+                var cpu = p.TotalProcessorTime;
+                double pct = (cpu - _sampleStartCpu).TotalMilliseconds / window / Environment.ProcessorCount * 100.0;
+                p.Refresh();
+                Diag.Log($"res: cpu={pct:0.00}% ws={p.WorkingSet64 / 1048576}MB handles={p.HandleCount} threads={p.Threads.Count}");
+                _sampleStartCpu = cpu;
+            }
+            catch { /* 采样失败不影响业务 */ }
+            _sampleStartMs = now;
+        }
+
+        /// <summary>数据绑定错误写进日志：XAML 改名/重构后绑定静默失效，是 WPF 最常见的回归。</summary>
+        private void InstallBindingTrace()
+        {
+            try
+            {
+                PresentationTraceSources.Refresh();
+                var src = PresentationTraceSources.DataBindingSource;
+                src.Listeners.Add(new DiagTraceListener());
+                src.Switch.Level = SourceLevels.Error;
+            }
+            catch { }
+        }
+
+        private sealed class DiagTraceListener : TraceListener
+        {
+            private readonly StringBuilder _buf = new StringBuilder();
+
+            public override void Write(string message) => _buf.Append(message);
+
+            public override void WriteLine(string message)
+            {
+                _buf.Append(message);
+                string text = _buf.ToString().Trim();
+                _buf.Clear();
+                if (text.Length == 0) return;
+                if (text.Length > 300) text = text.Substring(0, 300);
+                Diag.Log("binding: " + text);
+            }
         }
 
         /// <summary>

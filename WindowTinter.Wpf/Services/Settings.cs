@@ -235,7 +235,22 @@ namespace WindowTinter
             s.CornerClip = Math.Clamp(s.CornerClip, 0, 32);
             s.CornerInset = Math.Clamp(s.CornerInset, 0, 6);
 
-            needsSave = migratedExe;
+            // 重复条目（手改/迁移产生）会让第二张卡永远「待激活」：按同一窗口身份去重，保留第一条
+            bool removedDuplicate = false;
+            for (int i = s.Targets.Count - 1; i > 0; i--)
+            {
+                for (int j = 0; j < i; j++)
+                {
+                    if (s.Targets[i].Equals(s.Targets[j]))
+                    {
+                        s.Targets.RemoveAt(i);
+                        removedDuplicate = true;
+                        break;
+                    }
+                }
+            }
+
+            needsSave = migratedExe || removedDuplicate;
 
             // 迁移/兜底：每行卡片数只接受 1 或 2（旧配置缺失时由初始化器给 1）
             if (s.CardsPerRow < 1 || s.CardsPerRow > 2) s.CardsPerRow = 1;

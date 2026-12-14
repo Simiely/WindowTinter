@@ -113,7 +113,16 @@ namespace WindowTinter.ViewModels
 
             Native.GetWindowThreadProcessId(picker.SelectedHandle, out uint pid);
             string procName = "";
+            // 受保护进程 / 跨权限进程：Process.GetProcessById 会抛异常，退回 Syscall 级取映像名
             try { procName = System.Diagnostics.Process.GetProcessById((int)pid).ProcessName ?? ""; } catch { }
+            if (string.IsNullOrEmpty(procName)) procName = Native.GetProcessImageName(pid) ?? "";
+            if (string.IsNullOrEmpty(procName))
+            {
+                // 没有进程名 = 后续 FindMatch 永远匹配不上，只会得到一张永久「待激活」的死卡片
+                MessageBox.Show("无法识别该窗口所属的进程（可能受保护或权限不足）。\n请尝试以管理员身份运行本程序后重试。",
+                    "WindowTinter", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
 
             string title = "";
             int len = Native.GetWindowTextLength(picker.SelectedHandle);
@@ -164,8 +173,16 @@ namespace WindowTinter.ViewModels
             RefreshTargetSnapshot(info);
         }
 
-        /// <summary>删除目标（×）：从配置移除并解绑。</summary>
-        public void RemoveTarget(TargetViewModel vm) => RemoveTarget(vm.Info);
+        /// <summary>删除目标（×）：先确认再移除——解绑会立刻还原窗口，误点无法撤销。</summary>
+        public void RemoveTarget(TargetViewModel vm)
+        {
+            if (vm == null) return;
+            var answer = MessageBox.Show(
+                $"从列表移除「{vm.DisplayName}」并还原该窗口？",
+                "WindowTinter", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No);
+            if (answer != MessageBoxResult.Yes) return;
+            RemoveTarget(vm.Info);
+        }
 
     }
 }
