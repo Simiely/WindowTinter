@@ -41,6 +41,9 @@ namespace WindowTinter.Views
             DataContext = _vm;
             LoadCornerDebugSettings();
             Closing += OnClosing;
+            // 收托盘 / 最小化时关闭 spinner 等循环动画（WPF 不会因不可见自动停）
+            IsVisibleChanged += (_, _) => SyncAnimations();
+            StateChanged += (_, _) => SyncAnimations();
             // 加载 → 恢复窗口状态 → 构建托盘
             SourceInitialized += (_, _) => { RestoreWindowState(); InstallMaximizeClamp(); };
             // 托盘必须在这里建：静默启动时窗口从不 Show，Loaded 永不到达，托盘图标不能依赖它
@@ -352,6 +355,9 @@ namespace WindowTinter.Views
 
         /// <summary>窗口是否真正"打开"（可见且非最小化）——托盘菜单文案与开合判断。</summary>
         private bool IsWindowOpen() => IsVisible && WindowState != WindowState.Minimized;
+
+        /// <summary>仅在窗口可见且非最小化时允许循环动画（spinner）播放。</summary>
+        private void SyncAnimations() => _vm.SetAnimationsEnabled(IsWindowOpen());
 
         /// <summary>开合切换（对齐 WinForms Tray.ToggleWindow）。</summary>
         private void ToggleWindow()

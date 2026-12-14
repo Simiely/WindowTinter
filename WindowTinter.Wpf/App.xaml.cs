@@ -1,7 +1,9 @@
 ﻿using System;
 using System.Linq;
 using System.Threading;
+using System.Threading.Tasks;
 using System.Windows;
+using System.Windows.Threading;
 using WindowTinter.Views;
 
 namespace WindowTinter
@@ -17,6 +19,9 @@ namespace WindowTinter
 
         protected override void OnStartup(StartupEventArgs e)
         {
+            InstallGlobalHandlers();
+            Diag.Log($"startup: args=[{string.Join(" ", e.Args)}]");
+
             // 必须在任何窗口创建前：启用进程级深色模式（决定 Win32 原生托盘菜单是否跟随系统深色）
             Native.EnableDarkMenus();
 
@@ -78,6 +83,37 @@ namespace WindowTinter
             })
             { IsBackground = true, Name = "WindowTinter.ShowWindowListener" };
             listener.Start();
+        }
+
+        /// <summary>
+        /// 全局异常兜底：Release 下也要留下痕迹（Debug.WriteLine 会被编译器剔除）。
+        /// UI 线程异常记录后继续运行；后台未观察异常只记录；致命异常只记录。
+        /// </summary>
+        private void InstallGlobalHandlers()
+        {
+            DispatcherUnhandledException += (_, args) =>
+            {
+                Diag.Log("DispatcherUnhandledException", args.Exception);
+                args.Handled = true; // 托盘工具优先保活，细节看日志
+            };
+
+            AppDomain.CurrentDomain.UnhandledException += (_, args) =>
+                Diag.Log($"AppDomain.UnhandledException(fatal={args.IsTerminating})",
+                    args.ExceptionObject as Exception);
+
+            TaskScheduler.UnobservedTaskException += (_, args) =>
+            {
+                Diag.Log("TaskScheduler.UnobservedTaskException", args.Exception);
+                args.SetObserved();
+            };
+        }
+
+        protected override void OnExit(ExitEventArgs e)
+        {
+            Diag.Log($"exit: code={e.ApplicationExitCode}");
+            try { _showWindowEvent?.Dispose(); } catch { }
+            try { _singleInstanceMutex?.Dispose(); } catch { }
+            base.OnExit(e);
         }
     }
 }

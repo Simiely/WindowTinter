@@ -12,6 +12,14 @@
 - 文档结构（两份开发笔记、根目录计划/报告）另行重构
 - 验收：`REPO CHECK: PASS`（ERROR=0）、`KIT LOCK: PASS (v2.7.2, spec=2.1.3)`
 
+## v7.4.0 — 2026-12-14
+
+### 稳定性 / 效率
+
+- 新增 `Services/Diag.cs`：Release 也可用的滚动日志（256 KB 轮转、同类消息 60 s 限频、写盘失败静默），并在 `App` 注册 `DispatcherUnhandledException` / `AppDomain.UnhandledException` / `TaskScheduler.UnobservedTaskException` 三个兜底。此前全部错误处理走 `Debug.WriteLine`，Release 下被编译器整条剔除，线上无任何痕迹
+- 快照改为专用单线程队列 + 3 s 看门狗（`Services/SnapshotWorker.cs`）：`PrintWindow` 阻塞时最多占用一条后台线程；UI 侧 3 s 后解除 in-flight 并停 spinner，超时后迟到的结果直接丢弃；失败/超时写日志并带 hwnd
+- spinner 循环动画改为「主窗可见且非最小化」才播放（`MainViewModel.SetAnimationsEnabled` + 主窗 `IsVisibleChanged`/`StateChanged`）。WPF 动画不会因窗口不可见自动停止，此前收托盘后仍会持续播放
+
 ## v7.3.2 — 2026-11-15
 
 - 版本展示统一从程序集版本读取（窗口标题、标题栏、关于页、托盘提示），版本号唯一来源仍是 csproj，消除硬编码版本号的漂移风险

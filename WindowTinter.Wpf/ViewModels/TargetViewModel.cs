@@ -114,8 +114,27 @@ namespace WindowTinter.ViewModels
         }
 
         private bool _isRefreshing;
-        public bool IsRefreshing { get => _isRefreshing; private set => SetProperty(ref _isRefreshing, value); }
-        public void SetRefreshing(bool value) => IsRefreshing = value;
+        private bool _animationsEnabled = true;
+
+        /// <summary>
+        /// 是否播放 spinner。窗口不可见（收托盘 / 最小化）时一律为 false：
+        /// RepeatBehavior="Forever" 的动画不会因不可见自动停，必须由这里显式关掉。
+        /// </summary>
+        public bool IsRefreshing => _isRefreshing && _animationsEnabled;
+
+        public void SetRefreshing(bool value)
+        {
+            if (_isRefreshing == value) return;
+            _isRefreshing = value;
+            OnPropertyChanged(nameof(IsRefreshing));
+        }
+
+        public void SetAnimationsEnabled(bool enabled)
+        {
+            if (_animationsEnabled == enabled) return;
+            _animationsEnabled = enabled;
+            OnPropertyChanged(nameof(IsRefreshing));
+        }
 
         /// <summary>设置快照（消费并释放 System.Drawing.Bitmap）；null = 清空回占位。</summary>
         public void SetShot(DrawingBitmap bmp)

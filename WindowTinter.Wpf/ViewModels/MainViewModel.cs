@@ -63,6 +63,7 @@ namespace WindowTinter.ViewModels
         private volatile IntPtr[] _boundHandles = Array.Empty<IntPtr>();
         // 正在抓图的目标句柄：同一目标已有 PrintWindow 在跑时不重复排队
         private readonly HashSet<IntPtr> _snapshotInFlight = new HashSet<IntPtr>();
+        private SnapshotWorker _snapshotWorker;
 
         private bool _elevationWarned;
 
@@ -441,6 +442,7 @@ namespace WindowTinter.ViewModels
                 else
                 {
                     var nvm = new TargetViewModel(this, info);
+                    nvm.SetAnimationsEnabled(_animationsEnabled);
                     nvm.UpdateEntry(FindEntry(info));
                     _vmByInfo[info] = nvm;
                     Targets.Add(nvm);
@@ -1059,7 +1061,21 @@ namespace WindowTinter.ViewModels
         /// <summary>是否有卡片快照抓图在进行（工具栏刷新按钮据此只旋转图标，文字保持「刷新」）。</summary>
         public bool IsRefreshing
         {
-            get { lock (_snapshotInFlight) return _snapshotInFlight.Count > 0; }
+            get { lock (_snapshotInFlight) return _animationsEnabled && _snapshotInFlight.Count > 0; }
+        }
+
+        private bool _animationsEnabled = true;
+
+        /// <summary>
+        /// 主窗口可见性变化时统一切换动画开关。
+        /// WPF 动画不会因为窗口不可见而停，收托盘后必须显式关掉，否则 spinner 会一直空转。
+        /// </summary>
+        public void SetAnimationsEnabled(bool enabled)
+        {
+            if (_animationsEnabled == enabled) return;
+            _animationsEnabled = enabled;
+            foreach (var t in Targets) t.SetAnimationsEnabled(enabled);
+            OnPropertyChanged(nameof(IsRefreshing));
         }
 
         private void RaiseRefreshing() => OnPropertyChanged(nameof(IsRefreshing));
@@ -1086,45 +1102,35 @@ namespace WindowTinter.ViewModels
             {
                 if (!_snapshotInFlight.Add(h)) return; // 同一目标已有抓图在跑，本次跳过
             }
-            vm.SetRefreshing(true);
-            RaiseRefreshing();
-            System.Threading.Tasks.Task.Run(() =>
-            {
-                try
+
+            // 单线程队列 + 3s 看门狗：PrintWindow 卡住时不会吞线程池，也不会让 spinner 永久转
+            _snapshotWorker ??= new SnapshotWorker();
+            bool queued = _snapshotWorker.TryQueue(new SnapshotRequest(h, 100, 48,
+                src => _dispatcher.BeginInvoke(new Action(() =>
                 {
-                    var bmp = SnapshotService.Capture(h, 100, 48);
-                    if (bmp == null)
-                    {
-                        // 抓取失败：保留上一帧，占位文案切到「未能抓取」
-                        _dispatcher.BeginInvoke(new Action(() => vm.SetShotFailed(true)));
-                        return;
-                    }
-                    try
-                    {
-                        IntPtr hbit = bmp.GetHbitmap();
-                        BitmapSource src;
-                        try
-                        {
-                            src = Imaging.CreateBitmapSourceFromHBitmap(
-                                hbit, IntPtr.Zero, Int32Rect.Empty, BitmapSizeOptions.FromEmptyOptions());
-                        }
-                        finally { Native.DeleteObject(hbit); }
-                        src.Freeze(); // Freeze 后跨线程安全
-                        _dispatcher.BeginInvoke(new Action(() =>
-                        {
-                            vm.SetShotSource(src);
-                            vm.SetShotFailed(false);
-                        }));
-                    }
-                    catch { }
-                    finally { bmp.Dispose(); }
-                }
-                finally
+                    vm.SetShotSource(src);
+                    vm.SetShotFailed(false);
+                })),
+                reason => _dispatcher.BeginInvoke(new Action(() =>
+                {
+                    Diag.Log($"snapshot fail: {reason} hwnd=0x{h.ToInt64():X}");
+                    vm.SetShotFailed(true); // 保留上一帧，占位文案切到「未能抓取」
+                })),
+                () => _dispatcher.BeginInvoke(new Action(() =>
                 {
                     lock (_snapshotInFlight) _snapshotInFlight.Remove(h);
-                    _dispatcher.BeginInvoke(new Action(() => { vm.SetRefreshing(false); RaiseRefreshing(); }));
-                }
-            });
+                    vm.SetRefreshing(false);
+                    RaiseRefreshing();
+                }))));
+
+            if (!queued)
+            {
+                lock (_snapshotInFlight) _snapshotInFlight.Remove(h);
+                return;
+            }
+
+            vm.SetRefreshing(true);
+            RaiseRefreshing();
         }
 
         /// <summary>全量刷新所有目标卡片快照（卡头「⟳ 刷新快照」/ 3s 定时）。</summary>
@@ -1298,6 +1304,7 @@ namespace WindowTinter.ViewModels
         {
             _autoBindTimer?.Stop();
             _saveDebounceTimer?.Stop();
+            try { _snapshotWorker?.Dispose(); } catch { }
             if (_winEventHook != IntPtr.Zero)
             {
                 Native.UnhookWinEvent(_winEventHook);
