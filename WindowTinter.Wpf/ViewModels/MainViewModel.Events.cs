@@ -116,22 +116,38 @@ namespace WindowTinter.ViewModels
         }
 
         // ── WinEvent 合并：同一 hwnd 每轮 Dispatcher 至多刷新一次（事件回调只负责投递）──
+        // ── WinEvent 合并：同一 hwnd 每 16 ms 时间窗内至多刷新一次 ──
+        // 7.5.2 的「每轮 Dispatcher 一次」实测只省 0.6%：OUTOFCONTEXT 钩子回调在本进程 UI 线程投递，
+        // 每条事件之后 Background 冲刷都会立刻执行完，没有可合并的窗口。改为时间窗节流后，
+        // 冲刷上限为 1000/16 ≈ 62 次/秒，代价是跟随延迟 0–16 ms。
+        private const int RefreshCoalesceMs = 16;
         private readonly HashSet<IntPtr> _pendingRefresh = new HashSet<IntPtr>();
         private readonly HashSet<IntPtr> _pendingShot = new HashSet<IntPtr>();
         private bool _refreshFlushQueued;
+        private DispatcherTimer _refreshTimer;
 
-        /// <summary>UI 线程调用：登记待刷新句柄，并保证只排一次 Background 冲刷。</summary>
+        /// <summary>UI 线程调用：登记待刷新句柄，保证 16 ms 窗口内只冲刷一次。</summary>
         private void QueueTargetRefresh(IntPtr hwnd, bool wantSnapshot)
         {
             _pendingRefresh.Add(hwnd);
             if (wantSnapshot) _pendingShot.Add(hwnd);
             if (_refreshFlushQueued) return;
             _refreshFlushQueued = true;
-            _dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(FlushTargetRefreshes));
+
+            if (_refreshTimer == null)
+            {
+                _refreshTimer = new DispatcherTimer(DispatcherPriority.Background, _dispatcher)
+                {
+                    Interval = TimeSpan.FromMilliseconds(RefreshCoalesceMs)
+                };
+                _refreshTimer.Tick += (s, e) => FlushTargetRefreshes();
+            }
+            _refreshTimer.Start();
         }
 
         private void FlushTargetRefreshes()
         {
+            _refreshTimer?.Stop();
             _refreshFlushQueued = false;
             if (_pendingRefresh.Count == 0) { _pendingShot.Clear(); return; }
 

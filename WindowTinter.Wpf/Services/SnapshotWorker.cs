@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Drawing;
 using System.Threading;
 using System.Windows;
 using System.Windows.Interop;
@@ -67,6 +68,9 @@ namespace WindowTinter
         private const int QueueCapacity = 8;
         private const int CooldownMs = 60_000;
 
+        private readonly Func<IntPtr, int, int, Bitmap> _capture;
+        private readonly int _timeoutMs;
+        private readonly int _cooldownMs;
         private readonly BlockingCollection<SnapshotRequest> _queue = new BlockingCollection<SnapshotRequest>(QueueCapacity);
         private readonly object _gate = new object();
         private readonly HashSet<IntPtr> _pending = new HashSet<IntPtr>();
@@ -76,8 +80,14 @@ namespace WindowTinter
         private SnapshotRequest _current;
         private long _currentStartMs;
 
-        public SnapshotWorker()
+        public SnapshotWorker() : this(SnapshotService.Capture, TimeoutMs, CooldownMs) { }
+
+        /// <summary>测试注入：替换抓图动作与超时/冷却时长，队列与看门狗逻辑保持生产同一份代码。</summary>
+        internal SnapshotWorker(Func<IntPtr, int, int, Bitmap> capture, int timeoutMs, int cooldownMs)
         {
+            _capture = capture;
+            _timeoutMs = timeoutMs;
+            _cooldownMs = cooldownMs;
             _thread = new Thread(Loop) { IsBackground = true, Name = "WindowTinter.Snapshot" };
             _thread.Start();
             _watchdog = new Timer(CheckTimeout, null, 500, 500);
@@ -120,7 +130,7 @@ namespace WindowTinter
                     foreach (var k in new List<IntPtr>(_cooldownUntil.Keys))
                         if (_cooldownUntil[k] <= now) _cooldownUntil.Remove(k);
                 }
-                _cooldownUntil[hwnd] = now + CooldownMs;
+                _cooldownUntil[hwnd] = now + _cooldownMs;
             }
         }
 
@@ -155,9 +165,9 @@ namespace WindowTinter
             catch (Exception ex) { Diag.Log("SnapshotWorker.Loop", ex); }
         }
 
-        private static void CaptureAndEncode(SnapshotRequest job)
+        private void CaptureAndEncode(SnapshotRequest job)
         {
-            var bmp = SnapshotService.Capture(job.Hwnd, job.MaxW, job.MaxH);
+            var bmp = _capture(job.Hwnd, job.MaxW, job.MaxH);
             if (bmp == null)
             {
                 if (!job.TimedOut) Safe(() => job.OnFail?.Invoke("capture-failed"));
@@ -192,7 +202,7 @@ namespace WindowTinter
             SnapshotRequest job;
             long started;
             lock (_gate) { job = _current; started = _currentStartMs; }
-            if (job != null && !job.TimedOut && now - started >= TimeoutMs)
+            if (job != null && !job.TimedOut && now - started >= _timeoutMs)
                 Expire(job, now, "timeout");
 
             // 2) 排队中的任务：从入队算超时。不做这一步的话，前面任务挂死会让后面所有请求
@@ -203,7 +213,7 @@ namespace WindowTinter
             foreach (var q in waiting)
             {
                 if (q == null || q.TimedOut) continue;
-                if (now - q.EnqueuedMs < TimeoutMs) continue;
+                if (now - q.EnqueuedMs < _timeoutMs) continue;
                 Expire(q, now, "queue-timeout");
             }
         }
@@ -212,7 +222,7 @@ namespace WindowTinter
         private void Expire(SnapshotRequest job, long now, string reason)
         {
             job.MarkTimedOut();
-            Diag.Log($"snapshot {reason} >{TimeoutMs}ms hwnd=0x{job.Hwnd.ToInt64():X}");
+            Diag.Log($"snapshot {reason} >{_timeoutMs}ms hwnd=0x{job.Hwnd.ToInt64():X}");
             Safe(() => job.OnFail?.Invoke(reason));
             Forget(job);
             if (reason == "timeout")

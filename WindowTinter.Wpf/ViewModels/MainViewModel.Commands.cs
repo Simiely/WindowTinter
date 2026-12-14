@@ -89,6 +89,7 @@ namespace WindowTinter.ViewModels
         {
             _autoBindTimer?.Stop();
             _saveDebounceTimer?.Stop();
+            _refreshTimer?.Stop();
             try { _snapshotWorker?.Dispose(); } catch { }
             if (_winEventHook != IntPtr.Zero)
             {
