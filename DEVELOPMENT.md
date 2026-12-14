@@ -1,7 +1,7 @@
 # DEVELOPMENT.md · 开发入口
 
-> 当前版本 **7.5.3（WPF）**。根目录的 `WindowTinter.csproj`、`MainForm*.cs`、`Program.cs` 等
-> 是 WinForms 时代的源码，**仅归档，不要构建**（会产出另一个同名程序）。
+> 当前版本 **7.5.3（WPF）**。WinForms 时代的源码已从工作区移除（需要时从 git 历史取），
+> 仓库根目录只剩文档与仓库配置，所有构建都在 `WindowTinter.Wpf/` 下进行。
 
 ## 一、按需要读哪份
 

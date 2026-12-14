@@ -4,7 +4,7 @@
 
 单文件 WPF 小工具，常驻托盘；配置写在 exe 同目录的 `WindowTinter.settings.json`。
 
-> **仓库结构提示**：当前应用是 [`WindowTinter.Wpf/`](./WindowTinter.Wpf/)（WPF / .NET 10）。根目录的 `MainForm*.cs`、`TargetCard.cs`、`WindowPickerForm.cs`、`WindowTinter.csproj` 等是 WinForms 时代的历史源码，仅作归档，不参与构建；根目录的 `index.html` 是早期落地页。
+> **仓库结构提示**：当前应用是 [`WindowTinter.Wpf/`](./WindowTinter.Wpf/)（WPF / .NET 10），仓库根目录只有文档与仓库配置。WinForms 时代的源码与早期落地页已从工作区移除，需要查阅时从 git 历史取（`git log --diff-filter=D -- "*.cs"`）。
 
 ## 功能
 
@@ -64,7 +64,7 @@
 
 ## 构建
 
-必须在 WPF 项目目录执行（根目录的 `WindowTinter.csproj` 是旧 WinForms 项目，不要构建它）：
+必须在 WPF 项目目录执行（仓库根目录已没有可独立构建的 csproj）：
 
 ```powershell
 cd WindowTinter.Wpf

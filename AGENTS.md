@@ -5,7 +5,7 @@
 
 ## 技术栈
 
-- **当前应用：WPF / .NET 10**（`WindowTinter.Wpf/WindowTinter.Wpf.csproj`，`net10.0-windows`）。根目录的 `WindowTinter.csproj`、`MainForm*.cs` 是 WinForms 历史源码，仅归档，**不要构建**。
+- **当前应用：WPF / .NET 10**（`WindowTinter.Wpf/WindowTinter.Wpf.csproj`，`net10.0-windows`）。WinForms 时代源码已于 7.5.3 从工作区移除（git 历史可查），仓库根目录不再有可构建的 csproj。
 - 目标框架必须匹配用户运行时——用户机器已装 .NET 10 Desktop Runtime；
 et10.0-windows 需要 SDK 10 及以上（SDK 9 报 NETSDK1045）。
 - 黑底板渲染：`UpdateLayeredWindow`（纯黑位图 × alpha，DWM 硬件合成）——不用 Magnifier API。
