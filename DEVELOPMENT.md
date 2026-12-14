@@ -1,6 +1,6 @@
 # DEVELOPMENT.md · 开发入口
 
-> 当前版本 **7.3.2（WPF）**。根目录的 `WindowTinter.csproj`、`MainForm*.cs`、`Program.cs` 等
+> 当前版本 **7.5.3（WPF）**。根目录的 `WindowTinter.csproj`、`MainForm*.cs`、`Program.cs` 等
 > 是 WinForms 时代的源码，**仅归档，不要构建**（会产出另一个同名程序）。
 
 ## 一、按需要读哪份
@@ -12,6 +12,7 @@
 | 哪些事「不值得做 / 不要做」 | [docs/DECISIONS.md](docs/DECISIONS.md) |
 | 已知限制与未验证项 | [docs/LIMITATIONS.md](docs/LIMITATIONS.md) |
 | 性能基线与测试条件 | [docs/PERFORMANCE.md](docs/PERFORMANCE.md) |
+| 怎么测才可信（交替 A/B、注入、反向对照） | [docs/VERIFICATION.md](docs/VERIFICATION.md) |
 | 安装 / 升级 / 卸载 | [docs/INSTALL.md](docs/INSTALL.md) |
 | 规则与 15 条关键坑 | [AGENTS.md](AGENTS.md) |
 | WinForms 时代怎么走到今天的 | [docs/history/](docs/history/README.md) |

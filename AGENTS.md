@@ -33,6 +33,8 @@ et10.0-windows 需要 SDK 10 及以上（SDK 9 报 NETSDK1045）。
 
 ## 约定
 
+- **测量的前提是口径**：日志 `res:` 是整机百分比（28 线程），单核 = 整机 × 28；机器有负载时用「同窗交替 A/B + 每事件 CPU」，两组区间重叠就不报百分比。详见 [docs/VERIFICATION.md](docs/VERIFICATION.md)
+- 新增回归测试要做**反向对照**（临时去掉修复，确认测试会失败），否则等于没测
 - 前台蒙版 + 后台透明（WS_EX_LAYERED alpha）策略；KeepTransparency 模式统一走 SetLayeredWindowAttributes
 - 全屏/单窗口透明度开关：关闭全局时把当前值写入每个目标避免跳变
 - **Release zip 只含**：`WindowTinter.exe` + `WindowTinter.pdb` + `使用说明.txt`；**不要**包含 `WindowTinter.settings.json`、staging 目录、日志（单文件发布，不再有 dll / deps.json）
