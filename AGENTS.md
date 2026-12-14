@@ -5,12 +5,13 @@
 
 ## 技术栈
 
-- **当前应用：WPF / .NET 6.0**（`WindowTinter.Wpf/WindowTinter.Wpf.csproj`，`net6.0-windows`）。根目录的 `WindowTinter.csproj`、`MainForm*.cs` 是 WinForms 历史源码，仅归档，**不要构建**。
-- 目标框架必须匹配用户运行时——用户机器只有 .NET 6，SDK 版本可更高。
+- **当前应用：WPF / .NET 10**（`WindowTinter.Wpf/WindowTinter.Wpf.csproj`，`net10.0-windows`）。根目录的 `WindowTinter.csproj`、`MainForm*.cs` 是 WinForms 历史源码，仅归档，**不要构建**。
+- 目标框架必须匹配用户运行时——用户机器已装 .NET 10 Desktop Runtime；
+et10.0-windows 需要 SDK 10 及以上（SDK 9 报 NETSDK1045）。
 - 黑底板渲染：`UpdateLayeredWindow`（纯黑位图 × alpha，DWM 硬件合成）——不用 Magnifier API。
 - 窗口操作：Win32 P/Invoke（SetWindowLong / SetLayeredWindowAttributes / SetWinEventHook / EnumWindows）。
 - 托盘：`Hardcodet.NotifyIcon.Wpf`（深色自绘菜单）。
-- 发布：单文件、框架依赖（需要 .NET 6 Desktop Runtime）。`.github/workflows/release.yml` 在推送 `v*` tag 时自动校验版本 / CHANGELOG、0 警告构建并创建/更新 Release；手动验证用 `workflow_dispatch`（版本 + `dry_run=true`）。
+- 发布：单文件、框架依赖（需要 .NET 10 Desktop Runtime）。`.github/workflows/release.yml` 在推送 `v*` tag 时自动校验版本 / CHANGELOG、0 警告构建并创建/更新 Release；手动验证用 `workflow_dispatch`（版本 + `dry_run=true`）。
 
 ## 关键坑
 
@@ -41,6 +42,8 @@
 
 - 构建（必须在 WPF 目录）：
   `cd WindowTinter.Wpf; dotnet build -c Release`
+- 单元测试（覆盖纯函数：压暗→alpha、圆角区间、配置迁移；CI 同款参数）：
+  `dotnet test tests\WindowTinter.Tests\WindowTinter.Tests.csproj -c Release`
 - 单文件发布：
   `dotnet publish -c Release -r win-x64 --self-contained false -p:PublishSingleFile=true -o ..\publish\WindowTinter-vX.Y.Z-win-x64`
 - 发布流程：推 `v*` tag 自动触发 [.github/workflows/release.yml](.github/workflows/release.yml)；手动验证用 `gh workflow run release.yml -f version=X.Y.Z -f dry_run=true`；人工兜底步骤见 `docs/BUILD.md` §5–§7

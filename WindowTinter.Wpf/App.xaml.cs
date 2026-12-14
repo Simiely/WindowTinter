@@ -1,4 +1,6 @@
 ﻿using System;
+using System.Collections.Generic;
+using System.Diagnostics;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -88,6 +90,8 @@ namespace WindowTinter
         /// <summary>
         /// 全局异常兜底：Release 下也要留下痕迹（Debug.WriteLine 会被编译器剔除）。
         /// UI 线程异常记录后继续运行；后台未观察异常只记录；致命异常只记录。
+        /// 熔断：同一处代码 60 秒内重复抛 3 次说明已进入死循环（如 WinEvent 自触发），
+        /// 继续 Handled=true 只会无声刷屏，改为记录后退出，避免满载空转。
         /// </summary>
         private void InstallGlobalHandlers()
         {
@@ -95,6 +99,11 @@ namespace WindowTinter
             {
                 Diag.Log("DispatcherUnhandledException", args.Exception);
                 args.Handled = true; // 托盘工具优先保活，细节看日志
+                if (IsFaultLoop(args.Exception))
+                {
+                    Diag.Log($"fault loop: same signature >= {MaxSameFaults} times in {FaultWindowMs} ms, shutting down");
+                    Shutdown(1);
+                }
             };
 
             AppDomain.CurrentDomain.UnhandledException += (_, args) =>
@@ -106,6 +115,42 @@ namespace WindowTinter
                 Diag.Log("TaskScheduler.UnobservedTaskException", args.Exception);
                 args.SetObserved();
             };
+        }
+
+        // ── 异常风暴熔断 ──────────────────────────────────────────────
+        private const int MaxSameFaults = 3;
+        private const int FaultWindowMs = 60_000;
+        private static readonly Dictionary<string, (int Count, long AtMs)> Faults = new();
+
+        /// <summary>同一签名在窗口期内累计到阈值则返回 true（只统计，不改行为）。</summary>
+        private static bool IsFaultLoop(Exception ex)
+        {
+            string sig = FaultSignature(ex);
+            if (sig == null) return false;
+
+            long now = Environment.TickCount64;
+            lock (Faults)
+            {
+                Faults.TryGetValue(sig, out var last);
+                int count = now - last.AtMs <= FaultWindowMs ? last.Count + 1 : 1;
+                Faults[sig] = (count, now);
+                if (Faults.Count > 64) PruneFaults(now);
+                return count >= MaxSameFaults;
+            }
+        }
+
+        /// <summary>签名 = 异常类型 + 抛出方法。刻意不含 Message：消息里常带 hwnd/句柄，会把同一次故障拆成无数条。</summary>
+        private static string FaultSignature(Exception ex)
+        {
+            if (ex == null) return null;
+            var method = new StackTrace(ex, false).GetFrame(0)?.GetMethod();
+            return $"{ex.GetType().FullName}@{method?.DeclaringType?.Name}.{method?.Name}";
+        }
+
+        private static void PruneFaults(long now)
+        {
+            foreach (var key in Faults.Where(kv => now - kv.Value.AtMs > FaultWindowMs).Select(kv => kv.Key).ToList())
+                Faults.Remove(key);
         }
 
         protected override void OnExit(ExitEventArgs e)

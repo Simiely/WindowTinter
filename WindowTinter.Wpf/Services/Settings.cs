@@ -125,13 +125,32 @@ namespace WindowTinter
             }
             catch (Exception ex) { System.Diagnostics.Debug.WriteLine($"Settings reverse migration failed: {ex.Message}"); }
 
+            string json = null;
+            try
+            {
+                if (File.Exists(FilePath)) json = File.ReadAllText(FilePath);
+            }
+            catch { /* 鎹熷潖鍒欏洖閫€榛樿 */ }
+
+            var s = Parse(json, out bool needsSave);
+            if (needsSave) s.Save();
+            return s;
+        }
+
+        /// <summary>
+        /// 纯解析 + 迁移（不读写磁盘，单测可直接喂 JSON）。
+        /// json 为空或损坏时返回默认配置；needsSave 表示迁移改动了内容，需要回写。
+        /// </summary>
+        internal static Settings Parse(string json, out bool needsSave)
+        {
+            needsSave = false;
             Settings s = null;
             try
             {
-                if (File.Exists(FilePath))
-                    s = JsonSerializer.Deserialize<Settings>(File.ReadAllText(FilePath), _jsonOptions);
+                if (!string.IsNullOrWhiteSpace(json))
+                    s = JsonSerializer.Deserialize<Settings>(json, _jsonOptions);
             }
-            catch { /* 鎹熷潖鍒欏洖閫€榛樿 */ }
+            catch { }
 
             s ??= new Settings();
 
@@ -158,9 +177,9 @@ namespace WindowTinter
             bool legacyAlphaUnified = true, legacyCornerUnified = true;
             try
             {
-                if (File.Exists(FilePath))
+                if (!string.IsNullOrWhiteSpace(json))
                 {
-                    using var doc = JsonDocument.Parse(File.ReadAllText(FilePath));
+                    using var doc = JsonDocument.Parse(json);
                     legacyAlphaUnified = LegacyUnifiedFlag(doc.RootElement, "GlobalTransparency");
                     legacyCornerUnified = LegacyUnifiedFlag(doc.RootElement, "GlobalCornerRadius");
                 }
@@ -216,7 +235,7 @@ namespace WindowTinter
             s.CornerClip = Math.Clamp(s.CornerClip, 0, 32);
             s.CornerInset = Math.Clamp(s.CornerInset, 0, 6);
 
-            if (migratedExe) s.Save();
+            needsSave = migratedExe;
 
             // 迁移/兜底：每行卡片数只接受 1 或 2（旧配置缺失时由初始化器给 1）
             if (s.CardsPerRow < 1 || s.CardsPerRow > 2) s.CardsPerRow = 1;

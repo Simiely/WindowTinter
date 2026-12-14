@@ -80,10 +80,10 @@ jobs:
           if ($changelog -notmatch $pattern) { throw "CHANGELOG.md is missing a '## v$want' section" }
           Write-Host "Version checks passed: $want"
 
-      - name: Setup .NET 6 SDK
+      - name: Setup .NET 10 SDK
         uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: "6.0.x"
+          dotnet-version: "10.0.x"
 
       - name: Build with warnings as errors
         shell: pwsh
@@ -157,7 +157,7 @@ jobs:
             "### 安装",
             "",
             "1. 下载 WindowTinter-v$version-win-x64.zip，解压到可写目录。",
-            "2. 安装 .NET 6 Desktop Runtime (x64)。",
+            "2. 安装 .NET 10 Desktop Runtime (x64)。",
             "3. 运行 WindowTinter.exe；首次运行会在同目录生成 WindowTinter.settings.json。"
           )
           $body = (($section + $extra) -join "`n")

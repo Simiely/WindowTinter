@@ -4,7 +4,7 @@
 
 单文件 WPF 小工具，常驻托盘；配置写在 exe 同目录的 `WindowTinter.settings.json`。
 
-> **仓库结构提示**：当前应用是 [`WindowTinter.Wpf/`](./WindowTinter.Wpf/)（WPF / .NET 6）。根目录的 `MainForm*.cs`、`TargetCard.cs`、`WindowPickerForm.cs`、`WindowTinter.csproj` 等是 WinForms 时代的历史源码，仅作归档，不参与构建；根目录的 `index.html` 是早期落地页。
+> **仓库结构提示**：当前应用是 [`WindowTinter.Wpf/`](./WindowTinter.Wpf/)（WPF / .NET 10）。根目录的 `MainForm*.cs`、`TargetCard.cs`、`WindowPickerForm.cs`、`WindowTinter.csproj` 等是 WinForms 时代的历史源码，仅作归档，不参与构建；根目录的 `index.html` 是早期落地页。
 
 ## 功能
 
@@ -25,7 +25,7 @@
 **前提**：
 
 - Windows 10 / 11，x64
-- [.NET 6 Desktop Runtime (x64)](https://dotnet.microsoft.com/download/dotnet/6.0)（框架依赖发布，不内置运行时）
+- [.NET 10 Desktop Runtime (x64)](https://dotnet.microsoft.com/download/dotnet/10.0)（框架依赖发布，不内置运行时）
 - 不需要安装：没有安装器、不写注册表（除可选的开机自启项）
 
 **首次运行**会在 exe 同目录生成 `WindowTinter.settings.json`；程序完全以这个文件为准，没有云端同步。
@@ -80,7 +80,7 @@ dotnet publish -c Release -r win-x64 --self-contained false -p:PublishSingleFile
 - **架构**：轻量 MVVM（手写 `ObservableObject` / `RelayCommand`，无框架、无 DI 容器）
 - **黑底**：纯 Win32 分层窗口（`CreateWindowExW` + `UpdateLayeredWindow` + `SetWindowRgn`），物理像素直控
 - **托盘**：`Hardcodet.NotifyIcon.Wpf` + 自绘深色 WPF 菜单
-- **发布**：.NET 6 单文件（框架依赖），图标嵌入程序集
+- **发布**：.NET 10 单文件（框架依赖），图标嵌入程序集
 
 ## 文档索引
 

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.Threading;
 using System.Windows;
 using System.Windows.Interop;
@@ -45,15 +46,20 @@ namespace WindowTinter
     /// <summary>
     /// 快照专用单线程队列。
     /// PrintWindow 是阻塞同步调用，目标无响应时可能长时间不返回：
-    /// 串行 + 队列容量 1 + 看门狗超时，卡死最多占用这一条后台线程，
+    /// 串行 + 有界队列 + 看门狗超时，卡死最多占用这一条后台线程，
     /// UI 侧 3 秒后解除 in-flight 并停 spinner，不会把线程池吃干。
+    /// 队列容量 1 时「刷新全部快照」只有 1 个在跑 + 1 个排队，其余目标直接被丢弃
+    /// （点了按钮没反应），所以放到 8：手动刷新一次最多排入「目标数」条请求，8 覆盖典型规模并留余量。
+    /// 同一 hwnd 在排队/执行期间不重复入队（连点 ⟳ 不会堆积），队列因此天然有界于目标数。
     /// </summary>
     internal sealed class SnapshotWorker : IDisposable
     {
         private const int TimeoutMs = 3000;
+        private const int QueueCapacity = 8;
 
-        private readonly BlockingCollection<SnapshotRequest> _queue = new BlockingCollection<SnapshotRequest>(1);
+        private readonly BlockingCollection<SnapshotRequest> _queue = new BlockingCollection<SnapshotRequest>(QueueCapacity);
         private readonly object _gate = new object();
+        private readonly HashSet<IntPtr> _pending = new HashSet<IntPtr>();
         private readonly Thread _thread;
         private readonly Timer _watchdog;
         private SnapshotRequest _current;
@@ -66,9 +72,27 @@ namespace WindowTinter
             _watchdog = new Timer(CheckTimeout, null, 500, 500);
         }
 
-        /// <summary>入队（队列满返回 false，调用方负责撤销 in-flight 标记）。</summary>
+        /// <summary>入队（队列满或同一 hwnd 已在排队/执行时返回 false，调用方负责撤销 in-flight 标记）。</summary>
         public bool TryQueue(SnapshotRequest request)
-            => request != null && !_queue.IsAddingCompleted && _queue.TryAdd(request);
+        {
+            if (request == null || _queue.IsAddingCompleted) return false;
+
+            lock (_gate)
+            {
+                if (!_pending.Add(request.Hwnd)) return false; // 同一目标已有请求在排队/执行
+            }
+
+            if (_queue.TryAdd(request)) return true;
+
+            lock (_gate) _pending.Remove(request.Hwnd);
+            return false;
+        }
+
+        /// <summary>请求生命周期结束（完成或超时）时解除 hwnd 占用，允许同一目标重新排队。</summary>
+        private void Forget(SnapshotRequest job)
+        {
+            lock (_gate) _pending.Remove(job.Hwnd);
+        }
 
         private void Loop()
         {
@@ -85,6 +109,7 @@ namespace WindowTinter
                     finally
                     {
                         lock (_gate) { _current = null; }
+                        Forget(job);
                         job.DoneOnce();
                     }
                 }
@@ -134,6 +159,7 @@ namespace WindowTinter
             job.MarkTimedOut();
             Diag.Log($"snapshot timeout >{TimeoutMs}ms hwnd=0x{job.Hwnd.ToInt64():X}");
             Safe(() => job.OnFail?.Invoke("timeout"));
+            Forget(job);      // 超时后允许同一目标重试（原调用可能仍卡在 PrintWindow 里，但那只是后台串行代价）
             job.DoneOnce(); // 立即解除 UI 侧 in-flight / 停 spinner
         }
 

@@ -5,7 +5,7 @@
 ## 1. 前提
 
 - Windows x64
-- .NET 6 SDK（或更高 SDK，但目标框架保持 `net6.0-windows`）
+- .NET 10 SDK（目标框架 `net10.0-windows`，SDK 9 及以下无法构建）
 - PowerShell 5+
 
 ## 2. 目录陷阱（第一次构建必看）
@@ -31,7 +31,7 @@ dotnet publish -c Release -r win-x64 --self-contained false -p:PublishSingleFile
 
 说明：
 
-- `--self-contained false`：框架依赖发布，运行需要 .NET 6 Desktop Runtime（x64）
+- `--self-contained false`：框架依赖发布，运行需要 .NET 10 Desktop Runtime（x64）
 - `PublishSingleFile=true`：主程序合并为单个 `WindowTinter.exe`；`app.ico` 已嵌入程序集，不需要外部 ico
 - 默认会同时生成 `WindowTinter.pdb`（约 42 KB）。不想要调试符号可加 `-p:DebugType=None -p:DebugSymbols=false`
 - 不会复制 `settings.json`：配置在运行时首次生成在 exe 同目录
@@ -113,7 +113,7 @@ gh release create v7.3.2 <zip> --title "v7.3.2 · 暗幕 WPF 正式版" --notes-
 
 ## 8. 常见构建问题
 
-- **`NETSDK1045` / 找不到 net6.0 目标**：安装 .NET 6 SDK，或确认没有在根目录构建（根项目的目标框架不同）。
+- **`NETSDK1045` / 找不到 net10.0 目标**：安装 .NET 10 SDK，或确认没有在根目录构建（根项目的目标框架不同）。
 - **发布后 exe 启动立即退出**：多半是单实例 Mutex 已有实例在跑；先结束旧进程。
-- **改了 XAML 但界面没变**：确认构建的是 `WindowTinter.Wpf` 项目；`obj\Release\net6.0-windows\Views\*.baml` 时间戳可作参考。
+- **改了 XAML 但界面没变**：确认构建的是 `WindowTinter.Wpf` 项目；`obj\Release\net10.0-windows\Views\*.baml` 时间戳可作参考。
 - **发布包过大**：检查是否误用了 `--self-contained true`（会把整个运行时打进去）。

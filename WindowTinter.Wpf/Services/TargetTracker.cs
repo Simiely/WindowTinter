@@ -3,13 +3,13 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
 using System.Text;
-using System.Windows.Threading;
 
 namespace WindowTinter
 {
     /// <summary>
     /// 跟踪目标窗口的位置和可见性，通过 WinEvent + 500ms 兜底轮询驱动。
     /// 原型 B：每次轮询都触发 OnUpdate（不做变更守卫）——让下游有机会做 Z 序不变式校验与重插。
+    /// 轮询源由外部注入（<see cref="ITicker"/>），Tracker 本身不依赖 Dispatcher，可在无 UI 线程的场景测试。
     /// </summary>
     internal class TargetTracker : IDisposable
     {
@@ -18,7 +18,7 @@ namespace WindowTinter
         /// <summary>目标窗口状态（潜在）变化时触发：RECT（屏幕坐标）、是否可见。下游自行做差异判断。</summary>
         public event Action<Native.RECT, bool> OnUpdate;
 
-        private readonly DispatcherTimer _timer;
+        private readonly ITicker _ticker;
 
         // 最近一次已知状态（供 RefreshForeground 复用）
         private bool _hasLast;
@@ -28,11 +28,11 @@ namespace WindowTinter
         /// <summary>最近一次 500ms 轮询得到的 DWM cloak 状态（cloak 无 WinEvent，只能轮询）。</summary>
         public bool IsTargetCloaked { get; private set; }
 
-        public TargetTracker()
+        public TargetTracker(ITicker ticker)
         {
-            _timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
-            _timer.Tick += (_, _) => Refresh();
-            _timer.Start();
+            _ticker = ticker;
+            _ticker.Tick += Refresh;
+            _ticker.Start();
         }
 
         public void RefreshNow() => Refresh();
@@ -111,11 +111,8 @@ namespace WindowTinter
                 if (!IsAcceptableTarget(hwnd)) return true;
                 if (excludeHandles?.Contains(hwnd) == true) return true;
                 Native.GetWindowThreadProcessId(hwnd, out uint pid);
-                try
-                {
-                    if (Process.GetProcessById((int)pid).ProcessName?.ToLowerInvariant() != proc) return true;
-                }
-                catch { return true; } // 进程已退出
+                // 用 Syscall 级取映像名，替代 Process.GetProcessById（实测 18 个候选 × 2–3 ms）
+                if (Native.GetProcessImageName(pid) != proc) return true;
 
                 int len = Native.GetWindowTextLength(hwnd);
                 string wtitle = "";
@@ -195,7 +192,9 @@ namespace WindowTinter
 
         public void Dispose()
         {
-            _timer.Stop();
+            _ticker.Tick -= Refresh;
+            _ticker.Stop();
+            _ticker.Dispose();
             OnUpdate = null;
         }
     }

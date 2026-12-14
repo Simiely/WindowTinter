@@ -3,6 +3,26 @@
 > 按版本从新到旧。开发入口见 [DEVELOPMENT.md](DEVELOPMENT.md)；更早的问题记录见 [docs/history/](docs/history/README.md)。
 > 版本号说明：WPF 重写阶段内部曾以「v11」指代；自 7.2.0 起统一使用 csproj 里的语义化版本。
 
+## v7.5.0 — 2026-12-14
+
+### 运行时
+
+- **目标框架 `net6.0-windows` → `net10.0-windows`**：.NET 6 已停止支持，本机已装 .NET 10 Desktop Runtime（10.0.2）。实测启动到就绪 138 ms 中位数，与 net6 持平；单文件 822 KB（net6 808 KB）
+- **未启用 ReadyToRun**：实测中位数 152 ms、单文件涨到 1066 KB（+244 KB），无收益即不引入
+- 移除 `System.Drawing.Common` 包引用（.NET 10 起由 WindowsDesktop 框架提供，保留会触发 NU1510）
+
+### 稳定性
+
+- **异常风暴熔断**：`DispatcherUnhandledException` 原为无条件 `Handled=true`，死循环故障会无声刷屏；现按「异常类型 + 抛出方法」签名统计，60 秒内同签名第 3 次即写日志并 `Shutdown(1)`
+- **快照队列容量 1→8 + 同 hwnd 去重**：容量 1 时「刷新所有卡片快照」只有 1 跑 1 排，其余目标直接丢弃且不转 spinner；现在一次刷新能覆盖全部目标，连点 ⟳ 不会堆积
+
+### 内部质量（行为不变）
+
+- 新增 `tests/WindowTinter.Tests`（xUnit，18 例）+ `.github/workflows/ci.yml`（Release + 警告即错误构建 + 单测）；`Settings.Load` 拆出纯解析 `Settings.Parse(json, out needsSave)` 供测试
+- 新增 `Services/EffectApplier.cs`：透明度/置顶/Z 序/原始状态捕获与还原/黑底对齐从 VM 收口，`MainViewModel` 内 `Native.*` 引用 97 → 22
+- 新增 `Services/ITicker.cs` + `DispatcherTicker`：`TargetTracker` 构造注入轮询源，不再直接依赖 `DispatcherTimer`
+- `MainViewModel` 1143 行拆成 7 个 partial 文件（229 / 265 / 269 / 171 / 110 / 113 / 118），逻辑零改动
+
 ## 文档维护 · 2026-11-17
 
 - 接入 knowledge-base 的**单项目规范**（spec 2.1.3 / repo-kit 2.7.2，profile `link-only`）
@@ -19,6 +39,7 @@
 - 新增 `Services/Diag.cs`：Release 也可用的滚动日志（256 KB 轮转、同类消息 60 s 限频、写盘失败静默），并在 `App` 注册 `DispatcherUnhandledException` / `AppDomain.UnhandledException` / `TaskScheduler.UnobservedTaskException` 三个兜底。此前全部错误处理走 `Debug.WriteLine`，Release 下被编译器整条剔除，线上无任何痕迹
 - 快照改为专用单线程队列 + 3 s 看门狗（`Services/SnapshotWorker.cs`）：`PrintWindow` 阻塞时最多占用一条后台线程；UI 侧 3 s 后解除 in-flight 并停 spinner，超时后迟到的结果直接丢弃；失败/超时写日志并带 hwnd
 - spinner 循环动画改为「主窗可见且非最小化」才播放（`MainViewModel.SetAnimationsEnabled` + 主窗 `IsVisibleChanged`/`StateChanged`）。WPF 动画不会因窗口不可见自动停止，此前收托盘后仍会持续播放
+- **修复空闲 CPU 占用 6.6%→0.5%（实测）**：3 秒自动重绑对每个候选窗口调用 `Process.GetProcessById`（单次 2–3 ms），一轮扫描约 150–300 ms。改用 `QueryFullProcessImageNameW`（Syscall 级取映像名，实测一轮 1.3 ms），并对长期未连接的目标退避到 15 秒一轮
 
 ## v7.3.2 — 2026-11-15
 

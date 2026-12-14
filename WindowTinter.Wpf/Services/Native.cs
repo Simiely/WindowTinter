@@ -275,6 +275,35 @@ namespace WindowTinter
         [DllImport("kernel32.dll")]
         public static extern bool CloseHandle(IntPtr hObject);
 
+        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        private static extern bool QueryFullProcessImageNameW(IntPtr hProcess, uint flags, StringBuilder name, ref int size);
+
+        /// <summary>
+        /// 取进程映像名（不含 .exe，小写）。失败（受保护进程 / 已退出）返回 null。
+        /// 重绑扫描的热路径用它替代 Process.GetProcessById：后者要建 Process 对象并走托管封装，
+        /// 单次约 2–3 ms，18 个候选窗口就把一轮扫描拖到 50 ms 量级（实测）。
+        /// </summary>
+        public static string GetProcessImageName(uint pid)
+        {
+            IntPtr h = OpenProcess(0x1000 /* PROCESS_QUERY_LIMITED_INFORMATION */, false, pid);
+            if (h == IntPtr.Zero) return null;
+            try
+            {
+                var sb = new StringBuilder(1024);
+                int size = sb.Capacity;
+                if (!QueryFullProcessImageNameW(h, 0, sb, ref size)) return null;
+
+                string path = sb.ToString(0, size);
+                int cut = path.LastIndexOf('\\');
+                string name = cut >= 0 ? path.Substring(cut + 1) : path;
+                if (name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+                    name = name.Substring(0, name.Length - 4);
+                return name.ToLowerInvariant();
+            }
+            catch { return null; }
+            finally { CloseHandle(h); }
+        }
+
         // ---- user32/kernel32：纯 Win32 窗口（BlackPlate 黑底，脱离 WPF 布局系统，物理像素直控）----
         [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
         public struct WNDCLASS

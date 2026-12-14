@@ -1,6 +1,6 @@
 # 已知限制与不支持项
 
-> 对应版本 7.3.2。分三类：**代码里明确不支持**、**受 Windows 机制限制**、**尚未验证**。不要把「未验证」当成「支持」。
+> 对应版本 7.5.0。分三类：**代码里明确不支持**、**受 Windows 机制限制**、**尚未验证**。不要把「未验证」当成「支持」。
 
 ## 1. 明确不支持 / 未实现
 
@@ -11,6 +11,7 @@
 | 全局热键 | 没有 `RegisterHotKey`；快捷键只在主窗口有焦点时生效 | `Views/MainWindow.xaml.cs` 的 `PreviewKeyDown` |
 | 圆角快捷键同步到卡片/对话框 | 快捷键只改主窗轮廓（`Corner*`）；卡片、空态、关于/设置对话框固定 `CornerRadius=23` | XAML 中硬编码 23 |
 | 自动更新 / 安装器 | 无。升级靠替换 exe | — |
+| 逐像素压暗（借用目标的分层表面做 ULW AlphaBlend） | 不做。目标窗口的 `WS_EX_LAYERED` 表面在被压暗进程之外，跨进程无法接管其位图；`UpdateLayeredWindow` 只用于自绘黑底板。压暗始终是「整窗 alpha + 底板压黑」 | `Services/EffectApplier.cs`、`Services/BlackPlate.cs` |
 
 ## 2. 受 Windows 机制限制
 
@@ -29,7 +30,7 @@
 - **有目标 / 多目标运行时的 CPU 与内存**：只测过空闲无目标（见 `PERFORMANCE.md`）。
 - **长时间驻留的内存增长**：未做 24h+ soak 测试。
 - **高对比度主题、屏幕阅读器、键盘全流程无障碍**：未验证。
-- **ARM64 / .NET 8 运行时**：只声明与测试 x64 + .NET 6 Desktop Runtime。
+- **ARM64 / .NET 8 运行时**：只声明与测试 x64 + .NET 10 Desktop Runtime。
 - **非中文系统语言**：界面为中文硬编码，未做本地化。
 - **Windows 10 与 Windows 11 的差异**：主要在 Win10 最大化钳制与圆角硬边上做过处理，Win10 全量回归未做。
 
