@@ -3,6 +3,17 @@
 > 按版本从新到旧。开发入口见 [DEVELOPMENT.md](DEVELOPMENT.md)；更早的问题记录见 [docs/history/](docs/history/README.md)。
 > 版本号说明：WPF 重写阶段内部曾以「v11」指代；自 7.2.0 起统一使用 csproj 里的语义化版本。
 
+## v7.5.2 — 2026-12-14
+
+### 内部质量（行为不变，纯结构拆分）
+
+- `MainWindow.xaml.cs` 447 → `MainWindow.xaml.cs` 323 + `MainWindow.Lifecycle.cs` 138（窗口位置恢复/托盘开合/关闭拦截/真实退出归到后者）
+- `Themes/Dark.xaml` 836 → `Theme.Primitives.xaml` 83（颜色 Token）+ `Theme.Controls.xaml` 759（控件样式）。合并顺序有约束：控件样式里全是指向原语画刷的 `StaticResource`，原语必须在前
+- `Services/Native.cs` 448 → `Native.Window.cs` 90 / `Native.Layered.cs` 74 / `Native.Dwm.cs` 71 / `Native.Events.cs` 41 / `Native.App.cs` 225（`partial`）。核对：`[DllImport]` 62 处、`public` 成员 155 个，拆分前后完全一致
+- **卡片 `DataTemplate` 未拆**：模板内含 4 个事件处理器，独立 `ResourceDictionary` 需要 `x:Class` + 代码隐藏才能编译（XAML 编译器 MC6024），属于事件接线改造而非纯搬移，本轮不做
+
+
+
 ## v7.5.1 — 2026-12-14
 
 ### 修复（场景走查发现）

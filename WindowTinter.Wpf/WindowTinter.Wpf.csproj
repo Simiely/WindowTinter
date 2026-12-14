@@ -10,9 +10,9 @@
     <RootNamespace>WindowTinter</RootNamespace>
     <ApplicationIcon>app.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>
-    <Version>7.5.1</Version>
-    <AssemblyVersion>7.5.1.0</AssemblyVersion>
-    <FileVersion>7.5.1.0</FileVersion>
+    <Version>7.5.2</Version>
+    <AssemblyVersion>7.5.2.0</AssemblyVersion>
+    <FileVersion>7.5.2.0</FileVersion>
     <PlatformTarget>x64</PlatformTarget>
     <!-- 未启用 PublishReadyToRun：实测启动中位数 152ms vs 138ms（无 R2R），单文件 +244 KB，无收益即不加 -->
   </PropertyGroup>

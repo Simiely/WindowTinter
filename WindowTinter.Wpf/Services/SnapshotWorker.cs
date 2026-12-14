@@ -144,7 +144,7 @@ namespace WindowTinter
                     finally
                     {
                         lock (_gate) { _current = null; }
-                        if (!job.TimedOut) ClearCooldown(job.Hwnd); // 抓成功说明窗口没卡，解除冷却
+                        ClearCooldown(job.Hwnd); // 抓取已返回（无论成败）：窗口没卡死，冷却随即解除
                         Forget(job);
                         job.DoneOnce();
                     }
@@ -215,7 +215,13 @@ namespace WindowTinter
             Diag.Log($"snapshot {reason} >{TimeoutMs}ms hwnd=0x{job.Hwnd.ToInt64():X}");
             Safe(() => job.OnFail?.Invoke(reason));
             Forget(job);
-            if (reason == "timeout") SetCooldown(job.Hwnd, now); // 排队超时不代表窗口卡死，不冷却
+            if (reason == "timeout")
+            {
+                // 只有「确实还卡在 PrintWindow 里」才冷却：偶发慢一次（大窗口/GPU 合成）不该封 60 s
+                bool stillStuck;
+                lock (_gate) stillStuck = _current == job;
+                if (stillStuck) SetCooldown(job.Hwnd, now);
+            }
             job.DoneOnce(); // 立即解除 UI 侧 in-flight / 停 spinner
         }
 
