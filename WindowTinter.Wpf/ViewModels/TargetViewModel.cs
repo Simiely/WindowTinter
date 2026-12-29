@@ -99,8 +99,7 @@ namespace WindowTinter.ViewModels
         {
             if (_shotFailed == failed) return;
             _shotFailed = failed;
-            OnPropertyChanged(nameof(ShotFailed));
-            OnPropertyChanged(nameof(PlaceholderText));
+            RaiseProperties(ShotProperties);
         }
 
         /// <summary>后台抓图路径：直接设置已 Freeze 的 BitmapSource（UI 线程调用）。</summary>
@@ -109,37 +108,34 @@ namespace WindowTinter.ViewModels
             ShotImage = src;
         }
 
-        /// <summary>绑定状态变化时刷新卡片外观。由 MainViewModel 统一驱动。</summary>
-        public void RefreshCardVisuals()
+        // ── 属性通知清单集中维护：新增派生属性时登记到对应清单即可，避免多处手工清单漏项 ──
+        private static readonly string[] CardVisualProperties =
         {
-            OnPropertyChanged(nameof(MetaLine));
-            OnPropertyChanged(nameof(IsPending));
-            OnPropertyChanged(nameof(IsSelected));
-            OnPropertyChanged(nameof(IsEnabled));
-            OnPropertyChanged(nameof(IsDisabled));
-            OnPropertyChanged(nameof(DisabledVisible));
-            OnPropertyChanged(nameof(StateTone));
-            OnPropertyChanged(nameof(DisplayName));
-            OnPropertyChanged(nameof(WindowName));
-            OnPropertyChanged(nameof(AliasText));
-            OnPropertyChanged(nameof(HasAlias));
-            OnPropertyChanged(nameof(PlaceholderText));
-            OnPropertyChanged(nameof(IsCustomized));
-            OnPropertyChanged(nameof(CustomizedVisible));
-            OnPropertyChanged(nameof(FollowStateText));
+            nameof(MetaLine), nameof(IsPending), nameof(IsSelected), nameof(IsEnabled), nameof(IsDisabled),
+            nameof(DisabledVisible), nameof(StateTone), nameof(DisplayName), nameof(WindowName),
+            nameof(AliasText), nameof(HasAlias), nameof(PlaceholderText),
+            nameof(IsCustomized), nameof(CustomizedVisible), nameof(FollowStateText)
+        };
+
+        private static readonly string[] MetaProperties =
+        {
+            nameof(AlphaText), nameof(CornerText), nameof(MetaSuffix), nameof(MetaLine),
+            nameof(IsCustomized), nameof(CustomizedVisible), nameof(FollowStateText)
+        };
+
+        private static readonly string[] ShotProperties = { nameof(ShotFailed), nameof(PlaceholderText) };
+
+        /// <summary>统一属性通知入口：批量触发清单内的 PropertyChanged。</summary>
+        private void RaiseProperties(string[] names)
+        {
+            foreach (var name in names) OnPropertyChanged(name);
         }
 
+        /// <summary>绑定状态变化时刷新卡片外观。由 MainViewModel 统一驱动。</summary>
+        public void RefreshCardVisuals() => RaiseProperties(CardVisualProperties);
+
         /// <summary>暗度/圆角文案变化（全局模式或本目标被编辑时）。</summary>
-        public void RefreshMeta()
-        {
-            OnPropertyChanged(nameof(AlphaText));
-            OnPropertyChanged(nameof(CornerText));
-            OnPropertyChanged(nameof(MetaSuffix));
-            OnPropertyChanged(nameof(MetaLine));
-            OnPropertyChanged(nameof(IsCustomized));
-            OnPropertyChanged(nameof(CustomizedVisible));
-            OnPropertyChanged(nameof(FollowStateText));
-        }
+        public void RefreshMeta() => RaiseProperties(MetaProperties);
 
         /// <summary>由 RebuildTargetList 调用：绑定条目变化（活跃↔待激活）。</summary>
         public void UpdateEntry(TargetEntry entry)
