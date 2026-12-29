@@ -56,8 +56,15 @@ namespace WindowTinter.ViewModels
         /// <summary>真实退出标记：MainWindow.Closing 据此走"释放+退出"而非"最小化到托盘"。</summary>
         public bool ReallyQuit { get; set; }
 
-        /// <summary>托盘驻留时的保存（不释放效果）。</summary>
+        /// <summary>立即落盘（开关/改名/删除/启停/退出/托盘驻留等场景的唯一写盘入口，不释放效果）。</summary>
         public void SaveSettings() => _settings.Save();
+
+        /// <summary>200ms 防抖落盘（滑块拖动）：连续改动只写最后一次；立即写盘走 <see cref="SaveSettings"/>。</summary>
+        private void SaveSettingsDebounced()
+        {
+            _saveDebounceTimer.Stop();
+            _saveDebounceTimer.Start();
+        }
 
         /// <summary>暴露 Settings 引用（用于窗口状态保存/恢复，View 直接读写字段）。</summary>
         public Settings GetSettings() => _settings;
@@ -93,7 +100,7 @@ namespace WindowTinter.ViewModels
             {
                 try { ReleaseTarget(e, "quit", updateUI: false); } catch { }
             }
-            _settings.Save();
+            SaveSettings();
         }
 
         private void OpenConfigFolder()

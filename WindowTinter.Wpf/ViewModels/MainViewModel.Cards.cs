@@ -58,7 +58,7 @@ namespace WindowTinter.ViewModels
                 return;
             }
             vm.Info.Alias = a;
-            _settings.Save();
+            SaveSettings();
             SyncUI();
             OnPropertyChanged(nameof(SelectedAlias));
         }
@@ -79,7 +79,7 @@ namespace WindowTinter.ViewModels
         {
             if (vm == null || vm.Info.Enabled == enabled) return;
             vm.Info.Enabled = enabled;
-            _settings.Save();
+            SaveSettings();
 
             if (enabled)
             {

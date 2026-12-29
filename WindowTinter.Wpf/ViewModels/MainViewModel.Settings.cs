@@ -29,7 +29,7 @@ namespace WindowTinter.ViewModels
             {
                 if (_settings.Enabled == value) return;
                 _settings.Enabled = value;
-                _settings.Save();
+                SaveSettings();
                 if (value)
                 {
                     foreach (var t in _settings.Targets)
@@ -55,7 +55,7 @@ namespace WindowTinter.ViewModels
             {
                 if (_settings.BackdropBlackPlate == value) return;
                 _settings.BackdropBlackPlate = value;
-                _settings.Save();
+                SaveSettings();
                 foreach (var e in _entries) e.Tracker.RefreshForeground();
             }
         }
@@ -68,7 +68,7 @@ namespace WindowTinter.ViewModels
                 if (_settings.StartWithWindows == value) return;
                 _settings.StartWithWindows = value;
                 _settings.ApplyStartWithWindows();
-                _settings.Save();
+                SaveSettings();
             }
         }
 
@@ -79,7 +79,7 @@ namespace WindowTinter.ViewModels
             {
                 if (_settings.MinimizeToTray == value) return;
                 _settings.MinimizeToTray = value;
-                _settings.Save();
+                SaveSettings();
             }
         }
 
@@ -101,8 +101,7 @@ namespace WindowTinter.ViewModels
                 OnPropertyChanged(nameof(BackgroundAlphaText));
                 RaiseCustomState();
                 foreach (var vm in _vmByInfo.Values) vm.RefreshMeta();
-                _saveDebounceTimer.Stop();
-                _saveDebounceTimer.Start();
+                SaveSettingsDebounced();
             }
         }
 
@@ -126,8 +125,7 @@ namespace WindowTinter.ViewModels
                 OnPropertyChanged(nameof(CornerRadiusText));
                 RaiseCustomState();
                 foreach (var vm in _vmByInfo.Values) vm.RefreshMeta();
-                _saveDebounceTimer.Stop();
-                _saveDebounceTimer.Start();
+                SaveSettingsDebounced();
             }
         }
 
@@ -150,8 +148,7 @@ namespace WindowTinter.ViewModels
                 OnPropertyChanged(nameof(BackgroundAlphaText));
                 RaiseCustomState();
                 foreach (var vm in _vmByInfo.Values) vm.RefreshMeta();
-                _saveDebounceTimer.Stop();
-                _saveDebounceTimer.Start();
+                SaveSettingsDebounced();
             }
         }
 
@@ -173,8 +170,7 @@ namespace WindowTinter.ViewModels
                 OnPropertyChanged(nameof(CornerRadiusText));
                 RaiseCustomState();
                 foreach (var vm in _vmByInfo.Values) vm.RefreshMeta();
-                _saveDebounceTimer.Stop();
-                _saveDebounceTimer.Start();
+                SaveSettingsDebounced();
             }
         }
 
@@ -219,7 +215,7 @@ namespace WindowTinter.ViewModels
             OnPropertyChanged(nameof(CornerRadiusText));
             RaiseCustomState();
             foreach (var vm in _vmByInfo.Values) vm.RefreshMeta();
-            _settings.Save();
+            SaveSettings();
         }
 
         /// <summary>恢复出厂默认参数（设置面板「恢复默认」）。</summary>

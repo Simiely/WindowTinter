@@ -74,7 +74,7 @@ namespace WindowTinter.ViewModels
 
             // 记录尝试时间：失败也写盘，避免离线时每次启动都去撞网络
             _settings.LastUpdateCheckUtc = DateTime.UtcNow;
-            _settings.Save();
+            SaveSettings();
 
             using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
             try

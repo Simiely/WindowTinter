@@ -129,7 +129,7 @@ namespace WindowTinter.ViewModels
             _autoBindTimer.Start();
 
             _saveDebounceTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(200) };
-            _saveDebounceTimer.Tick += (_, _) => { _saveDebounceTimer.Stop(); _settings.Save(); };
+            _saveDebounceTimer.Tick += (_, _) => { _saveDebounceTimer.Stop(); SaveSettings(); };
 
             // 快照改为手动模式：仅「⟳ 刷新快照」按钮触发，不做 3s 定时自动刷新
 
@@ -239,7 +239,7 @@ namespace WindowTinter.ViewModels
             var entry = _entries.FirstOrDefault(e => e.Info == info);
             if (entry != null) ReleaseTarget(entry, "removed");
             else SyncUI();
-            _settings.Save();
+            SaveSettings();
         }
 
     }
