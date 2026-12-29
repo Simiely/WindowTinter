@@ -230,6 +230,9 @@ namespace WindowTinter.ViewModels
                 .ToArray();
         }
 
+        /// <summary>按目标句柄查找已绑定条目（事件回调与 16ms 冲刷共用；目标数通常 &lt; 20，线性查找成本可忽略）。</summary>
+        private TargetEntry FindEntryByHwnd(IntPtr hwnd) => _entries.FirstOrDefault(e => e.Tracker.TargetHandle == hwnd);
+
         /// <summary>统一删除入口：从配置移除 + 解绑（若有）+ 同步 UI + 保存。</summary>
         private void RemoveTarget(TargetInfo info)
         {

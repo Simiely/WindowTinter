@@ -62,7 +62,7 @@ namespace WindowTinter.ViewModels
                 {
                     app.Dispatcher.BeginInvoke(new Action(() =>
                     {
-                        var match = _entries.FirstOrDefault(e => e.Tracker.TargetHandle == minHwnd);
+                        var match = FindEntryByHwnd(minHwnd);
                         if (match == null) return;
                         if (start)
                         {
@@ -98,7 +98,7 @@ namespace WindowTinter.ViewModels
                     {
                         app.Dispatcher.BeginInvoke(new Action(() =>
                         {
-                            var match = _entries.FirstOrDefault(e => e.Tracker.TargetHandle == targetHwnd);
+                            var match = FindEntryByHwnd(targetHwnd);
                             if (match != null) ReleaseTarget(match, "destroyed");
                         }));
                     }
@@ -159,7 +159,7 @@ namespace WindowTinter.ViewModels
 
             foreach (var h in handles)
             {
-                var match = _entries.FirstOrDefault(e => e.Tracker.TargetHandle == h);
+                var match = FindEntryByHwnd(h);
                 match?.Tracker.RefreshNow();
             }
             // 快照放在刷新之后：几何已更新，抓图更接近最终画面；主窗不可见时不自动抓（按需）
@@ -167,7 +167,7 @@ namespace WindowTinter.ViewModels
             {
                 foreach (var h in shots)
                 {
-                    var match = _entries.FirstOrDefault(e => e.Tracker.TargetHandle == h);
+                    var match = FindEntryByHwnd(h);
                     if (match != null) RefreshTargetSnapshot(match.Info);
                 }
             }
