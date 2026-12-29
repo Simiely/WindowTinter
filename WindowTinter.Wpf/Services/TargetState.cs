@@ -7,6 +7,16 @@ namespace WindowTinter
     /// </summary>
     internal readonly record struct TargetState(bool EffectOn, bool PlateVisible, byte Alpha, bool Topmost)
     {
+        /// <summary>最小化抑制的动画窗口（ms）：MINIMIZESTART 事件到达即隐藏底板，恢复后至少等该窗口过去才允许重显。</summary>
+        public const long MinimizeSuppressionWindowMs = 250;
+
+        /// <summary>
+        /// 最小化抑制是否仍生效（唯一判断点，EffectApplier 与 <see cref="Compute"/> 共用）：
+        /// 已置位且（目标不可见 或 距置位不足动画窗口）→ 仍抑制；恢复且超过窗口 → 不再抑制。
+        /// </summary>
+        public static bool IsMinimizeSuppressionActive(bool suppressed, bool visible, long suppressedAtMs, long nowMs)
+            => suppressed && (!visible || nowMs - suppressedAtMs < MinimizeSuppressionWindowMs);
+
         /// <summary>
         /// 由输入条件计算期望状态：
         /// - effectOn：全局开 && 本卡启用 && 目标可见 && 未处于最小化抑制窗口 → 目标压暗

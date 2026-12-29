@@ -77,5 +77,24 @@ namespace WindowTinter.Tests
             Assert.Equal(Compute(), Compute());
             Assert.NotEqual(Compute(dimPercent: 50), Compute(dimPercent: 60));
         }
+
+        [Fact]
+        public void MinimizeSuppressionWindow_Is250ms()
+        {
+            Assert.Equal(250, TargetState.MinimizeSuppressionWindowMs);
+        }
+
+        [Theory]
+        [InlineData(false, true, 1000, 1000, false)]    // 未置位：始终不抑制
+        [InlineData(true, false, 0, 10_000, true)]      // 目标仍不可见：抑制保持（不按时间解除）
+        [InlineData(true, true, 1000, 1000, true)]      // 恢复瞬间：动画窗口内仍抑制
+        [InlineData(true, true, 1000, 1249, true)]      // 窗口内最后一毫秒
+        [InlineData(true, true, 1000, 1250, false)]     // 到达 250ms 边界：解除
+        [InlineData(true, true, 1000, 1350, false)]     // 超过窗口：解除
+        public void IsMinimizeSuppressionActive_CoversWindowAndVisibility(
+            bool suppressed, bool visible, long atMs, long nowMs, bool expected)
+        {
+            Assert.Equal(expected, TargetState.IsMinimizeSuppressionActive(suppressed, visible, atMs, nowMs));
+        }
     }
 }

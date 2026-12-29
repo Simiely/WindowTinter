@@ -25,12 +25,11 @@ namespace WindowTinter
             IntPtr h = entry.Tracker.TargetHandle;
             if (h == IntPtr.Zero) return;
 
-            // 最小化抑制兜底：恢复后（可见且非图标化）且已过动画窗口，才允许底板重新显示
-            if (entry.MinimizeSuppressed && visible &&
-                Environment.TickCount64 - entry.MinimizeSuppressedAtMs >= 250)
-                entry.MinimizeSuppressed = false;
+            // 最小化抑制兜底：判断唯一在 TargetState.IsMinimizeSuppressionActive（经 Resolve 在过期后清位），
+            // 恢复后（可见且非图标化）且已过动画窗口，才允许底板重新显示
+            bool minimizeSuppressed = entry.ResolveMinimizeSuppression(visible, Environment.TickCount64);
 
-            bool effectOn = globallyEnabled && entry.Info.Enabled && visible && !entry.MinimizeSuppressed;
+            bool effectOn = globallyEnabled && entry.Info.Enabled && visible && !minimizeSuppressed;
 
             // 只有期望显示底板时才查询几何（隐藏态不查 DWM 扩展边界）
             Native.RECT rect = default;
@@ -46,7 +45,7 @@ namespace WindowTinter
             byte restoreAlpha = entry.StateCaptured && entry.OriginalLayered ? entry.OriginalAlpha : (byte)255;
 
             var desired = TargetState.Compute(
-                globallyEnabled, entry.Info.Enabled, visible, entry.MinimizeSuppressed,
+                globallyEnabled, entry.Info.Enabled, visible, minimizeSuppressed,
                 backdropEnabled, entry.Tracker.IsTargetCloaked, rectValid,
                 dimPercent, restoreAlpha, entry.StateCaptured && entry.OriginalTopmost);
 

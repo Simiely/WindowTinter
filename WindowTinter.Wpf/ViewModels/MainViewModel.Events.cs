@@ -66,13 +66,12 @@ namespace WindowTinter.ViewModels
                         if (match == null) return;
                         if (start)
                         {
-                            match.MinimizeSuppressed = true;
-                            match.MinimizeSuppressedAtMs = Environment.TickCount64;
+                            match.BeginMinimizeSuppression();
                             match.Plate.HidePlate();
                         }
                         else
                         {
-                            match.MinimizeSuppressed = false;
+                            match.EndMinimizeSuppression();
                             match.Tracker.RefreshNow();
                         }
                     }));
