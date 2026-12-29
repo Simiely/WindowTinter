@@ -3,6 +3,23 @@
 > 按版本从新到旧。开发入口见 [DEVELOPMENT.md](DEVELOPMENT.md)；更早的问题记录见 [docs/history/](docs/history/README.md)。
 > 版本号说明：WPF 重写阶段内部曾以「v11」指代；自 7.2.0 起统一使用 csproj 里的语义化版本。
 
+## 未发布（agent 优化：Fowler 重构 R1 低风险清理）
+
+> 基线 `12a5a9b`（P4）；4 项独立 commit（Two Hats，纯 Extract/Move，行为不变，不引框架/不新增无关抽象）；每项门禁：构建 0 警告（`-p:TreatWarningsAsErrors=true`）、单测全过（82→89）、`behavior` 16/16、UI + 拾取器冒烟、`check_repo.py` PASS；按用户指示不跑长测；实机 4070S-vm（Win11 IoT LTSC 24H2 / 1920×1080 / 100%）。
+
+### 重构项（每项单独 commit）
+- **R1-1 落盘入口收敛**（`31ae100`）：立即写盘 10 处 + 防抖 tick 统一走 `SaveSettings()`（`MainViewModel.Commands.cs` 为唯一 `_settings.Save()` 调用点）；4 处滑块手工 `Stop/Start` 抽为 `SaveSettingsDebounced()`。现场核对：立即写盘与 200ms 防抖语义有意不同（`Shutdown()` 先停计时器再落盘、强杀依赖立即写盘），**未把立即保存改成防抖**，只收敛入口、各调用点语义不变
+- **R1-2 hwnd 查找收敛**（`4d70e83`）：新增 `MainViewModel.FindEntryByHwnd`，替换 `MainViewModel.Events.cs` 4 处线性查找（最小化/销毁/冲刷刷新/冲刷快照）
+- **R1-3 最小化抑制判断收敛**（`1eee4c7`）：250ms 窗口与有效抑制判断移到 `TargetState.MinimizeSuppressionWindowMs` / `IsMinimizeSuppressionActive`（唯一判断点，`EffectApplier` 与 `TargetState.Compute` 共用）；`TargetEntry` 以 `Begin/End/ResolveMinimizeSuppression` 封装置位/清零/过期清位（字段私有）；`TargetState.Compute` 签名不变（P1 语义不变）；`TargetStateTests` 新增 7 组（249/250/251 边界、目标不可见不按时间解除等）
+- **R1-4 卡片属性通知 helper**（`2fa1b3e`）：`TargetViewModel` 新增 `RaiseProperties(string[])`，`RefreshCardVisuals`（15 项）/ `RefreshMeta`（7 项）/ `SetShotFailed`（2 项）改用集中清单，通知集合与原实现一致
+
+### 文档
+- 更新 `docs/ROUTING_AUDIT.md`（B2/S1/S2 标为已完成；新增 §6：R1 落地记录、跳过项与未验证项）
+
+### 跳过 / 未做 / 未验证
+- 跳过项：无（4 项现场核对均存在且收益成立）；R2（`SettingsStore` / `WindowPlacement`）按要求暂不做
+- 未验证项：混合 DPI 多屏 / 200% 缩放 / Win10（沿用 P4 边界；本次为行为等价重构）。UI 冒烟曾因桌面其他窗口（豆包「快捷启动」）覆盖右侧面板导致点击落空，重跑后全步骤符合预期
+
 ## 未发布（agent 优化：高 DPI 实测修复与路由审计 · P4）
 
 > 构建 0 警告（`-p:TreatWarningsAsErrors=true`）；单测 82/82（新增 17 例）；`behavior` 16/16；UI 交互冒烟 + 拾取器冒烟通过；`check_repo.py` PASS。实机环境 4070S-vm（Win11 IoT LTSC 24H2 / 1920×1080 / 任务栏在左 77px / VMware SVGA 3D），按用户指示不跑长测；原始记录在 `wt_p4/results.jsonl`（测试机临时目录，不入库）。

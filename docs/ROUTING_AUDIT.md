@@ -95,7 +95,7 @@ SyncUI()（Ui.cs:60-66）单点回刷：RebuildTargetList + RaiseSliderPropertie
 | # | 风险 | 位置 | 现状/证据 | 建议 |
 |---|---|---|---|---|
 | B1 | 手工属性通知遗漏 → UI 不刷新但数据已改 | `Settings.cs` / `Ui.cs` | 82 个单测覆盖纯逻辑；UI 冒烟覆盖选中/改名/滑块/启停/打开设置；新增字段需人工同步 | 不重构；新增属性时同时更新 `RefreshCardVisuals/RefreshMeta/SyncUI` 并在冒烟里加一步 |
-| B2 | 保存入口分散 | 约 10 处 `_settings.Save()` | 均在 UI 线程同步写小 JSON（原子替换）；退出时 `Shutdown()` 兜底 `Save()`（`Commands.cs:96`） | 可选小步：收敛为 `Persist()` 辅助方法（纯可读性），本次不做 |
+| B2 | 保存入口分散 | 约 10 处 `_settings.Save()` | 均在 UI 线程同步写小 JSON（原子替换）；退出时 `Shutdown()` 兜底 `Save()`（`Commands.cs:96`） | 已完成（R1-1，`31ae100`）：立即写盘统一 `SaveSettings()`、滑块防抖 `SaveSettingsDebounced()`，各调用点语义不变 |
 | B3 | 防抖保存窗口内强杀进程会丢最后一次滑块值 | `MainViewModel.cs:131-132` | 200ms 窗口；正常退出/托盘收起/退出均由同步 `Save()` 覆盖 | 保留（实测拖动不卡顿的前提） |
 | B4 | `GetSettings()` 暴露可变配置对象 | `Commands.cs:63` | 仅窗口状态保存/恢复使用 | 保留；新增使用者应限于窗口生命周期 |
 | B5 | `PickWindow` 内弹模态 `MessageBox`（已添加/无法识别进程） | `Cards.cs:120-122,144` | 阻塞 UI 线程属预期提示；静默启动阶段不经过此命令 | 保留 |
@@ -112,8 +112,8 @@ SyncUI()（Ui.cs:60-66）单点回刷：RebuildTargetList + RaiseSliderPropertie
 
 | 项 | 做法 | 成本 | 风险 | 触发条件 |
 |---|---|---|---|---|
-| S1 | 把 `_settings.Save()` 收敛为 `Persist()`（或统一走防抖/立即两入口） | 低（~10 行替换 + 回归） | 低 | 下次改设置持久化或加字段时顺手做 |
-| S2 | `Events.cs` 4 处 `_entries.FirstOrDefault(hwnd)` 收敛为 VM 内 `FindEntryByHandle` | 低 | 极低 | 下次改事件路由时顺手做 |
+| S1 | 把 `_settings.Save()` 收敛为 `Persist()`（或统一走防抖/立即两入口） | 低（~10 行替换 + 回归） | 低 | **已做（R1-1，`31ae100`：`SaveSettings()` / `SaveSettingsDebounced()` 两入口）** |
+| S2 | `Events.cs` 4 处 `_entries.FirstOrDefault(hwnd)` 收敛为 VM 内 `FindEntryByHandle` | 低 | 极低 | **已做（R1-2，`4d70e83`：`FindEntryByHwnd`）** |
 | S3 | 回调线程侧去重（减少 `BeginInvoke` 次数） | 中（涉及线程安全与观测） | 中（需插桩验证收益） | profile 显示 Dispatcher 排队成为瓶颈时 |
 | S4 | 抽出 `WindowPlacement` 静态类承载 `ClampWindowBounds/WorkAreaDip` | 低 | 极低 | 主窗放置逻辑继续增长（多屏适配）时 |
 
@@ -132,3 +132,18 @@ SyncUI()（Ui.cs:60-66）单点回刷：RebuildTargetList + RaiseSliderPropertie
 | 底板圆角按显示器 DPI 换算成物理像素：`ceil(R * dpi / 96)`（`GetDpiForWindow(底板窗口)`） | `Services/EffectMath.cs`（新增 `CornerRadiusToDevicePixels`）、`Services/BlackPlate.cs` `ApplyWindowRegion` | 旧代码把配置圆角（DIP）直接当物理像素传给 `CreateRoundRectRgn`，与文档声称的 `ceil(R * DpiScaleX)` 不符；`GetWindowRgn`+`PtInRegion` 实测 96/120/144/168 DPI 下 `first_x` 恒为 6（设备圆角恒 14px），视觉随缩放变小 | 修复后 `first_x` 实测 6/8/9/11（96/120/144/168 DPI，对应设备圆角约 14/18/20/24，与 `ceil(14*dpi/96)`=14/18/21/25 在 GDI 栅格化误差 ±1 内）；`SetWindowRgn` 缓存键含设备半径，DPI/几何变化会重建区域 |
 | 主窗默认/恢复尺寸按所在显示器工作区钳制（DIP），无保存位置时在工作区居中 | `Views/MainWindow.Lifecycle.cs` `RestoreWindowState` / `WorkAreaDip` / `ClampWindowBounds` | 175% 默认启动 `top=-73`（标题栏按钮出屏）；150% 恢复 780×700 底部溢出 30px；175% 恢复溢出 98px（底栏按钮不可达） | 修复后 100% 默认位置不变（609,190）；125/150/175% 保存位置恢复后 `fits_work` 均为真（150%：Top 60→30、bottom=1080；175%：Top 70→0、高 1080）；默认启动 175% 为 `(345,0,1365,1080)` 完整可见 |
 | 最大化钳制边框度量改用 `GetSystemMetricsForDpi(…, GetDpiForWindow(hwnd))` | `Views/MainWindow.xaml.cs` `OnWindowMessage`、`Services/Native.App.cs` 声明 | PMv2 下 `GetSystemMetrics` 返回系统 DPI 缩放值（实测 100–175% 始终 4/4/4），实际最大化边框随 DPI 为 8/9/11/12；旧写法与 `WindowChrome` 结果不一致 | 修复后 100/125/150/175% 最大化可见区（`rgn_box`）均精确等于工作区（含任务栏在左的 77/96/116/135px 偏移） |
+
+## 6. R1 低风险重构落地（T-20261229-019）
+
+> 基线 `12a5a9b` → 4 个独立 commit（Two Hats，纯 Extract/Move Function，外部行为不变，不引框架/不新增抽象）；每项门禁：Release 0 警告、单测全过（82→89）、`behavior` 16/16、UI + 拾取器冒烟、`check_repo.py` PASS（不跑长测）。
+
+| 项 | commit | 改动 | 现状核对 / 语义保持 |
+|---|---|---|---|
+| R1-1 落盘入口收敛 | `31ae100` | 立即写盘 10 处（开关/改名/删除/启停/全局状态收尾/Shutdown/更新检查时间）+ 防抖 tick 统一调用 `SaveSettings()`（`MainViewModel.Commands.cs` 为唯一 `_settings.Save()` 调用点）；4 处滑块手工 `Stop/Start` 抽为 `SaveSettingsDebounced()` | 现场核对：立即写盘与 200ms 防抖语义有意不同（`Shutdown()` 先停计时器再落盘；强杀也依赖立即写盘），**未把立即保存改为防抖**，只收敛入口、各调用点原语义不变 |
+| R1-2 hwnd 查找收敛 | `4d70e83` | 新增 `MainViewModel.FindEntryByHwnd`，替换 `MainViewModel.Events.cs` 4 处 `_entries.FirstOrDefault(e => e.Tracker.TargetHandle == h)`（最小化/销毁/冲刷刷新/冲刷快照） | 仍为线性查找（目标数 < 20，可读性问题非性能问题），行为不变 |
+| R1-3 最小化抑制判断收敛 | `1eee4c7` | 250ms 动画窗口与有效抑制判断移到 `TargetState.MinimizeSuppressionWindowMs` / `IsMinimizeSuppressionActive`（唯一判断点，`EffectApplier` 与 `TargetState.Compute` 共用）；`TargetEntry` 以 `Begin/End/ResolveMinimizeSuppression` 封装置位/清零/过期清位（字段私有）；`EffectApplier` 不再自写 250ms 条件、不再直接改字段；`TargetState.Compute` 签名不变（P1 语义不变）。`TargetStateTests` 新增 7 组（249/250/251 边界、目标不可见不按时间解除等） | 行为等价：原「`suppressed && visible && elapsed >= 250` 清位」与新判断逐分支一致；事件仍即时置位/清零，兜底仍由 Apply 触发 |
+| R1-4 卡片属性通知 helper | `2fa1b3e` | `TargetViewModel` 新增 `RaiseProperties(string[])`，`RefreshCardVisuals`（15 项）/ `RefreshMeta`（7 项）/ `SetShotFailed`（2 项）改用集中清单 | 未合并两份清单（各刷新触发点通知集合与原逐项 `OnPropertyChanged` 完全一致），行为不变 |
+
+**跳过项**：无（4 项现场核对均存在且收益成立）。
+**未做（R2）**：`SettingsStore` / `WindowPlacement`（S4）按要求暂不做；S3 回调线程去重（需 profile 数据驱动）仍不做。
+**未验证项**：混合 DPI 多屏 / 200% 缩放 / Win10（沿用 §4 边界；本次为行为等价重构）。
