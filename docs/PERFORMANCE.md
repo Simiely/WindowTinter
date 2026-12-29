@@ -203,3 +203,81 @@ $c1 = $p.TotalProcessorTime.TotalMilliseconds
 - 行为回归：`wt_p1.py behavior` 16/16 通过（Z 序紧邻、alpha=127、隐藏/显示、最小化/还原、移动跟随 1px 对齐、前台切换、目标销毁、22s 自动重绑）。
 - 界面交互冒烟（真机发布 exe，1920×1080@96DPI）：选中第一行 → 右侧显示别名/压暗 50%/圆角 14/单卡启用开/跟随全局文案；内联改名 `TestAlias` → `settings.json` 写盘且行副行同步；拖单卡压暗到 96% → `IsCustomized=true`、行徽标「已自定义」、出现「恢复全局/全部恢复跟随全局」；点恢复全局 → `IsCustomized=false`；点单卡开关关/开 → `Enabled=false/true`，行灰罩 +「已停用」徽标 + 底栏「1 / 2 目标生效 · 1 已停用」。
 - 落盘字段实测：`settings.json` 仅 17 个字段（无 `Corner*`/`CardsPerRow`/`GlobalPanelExpanded`/`DebugCorner`）。
+
+## 10. P3：深色极简 UI 与资源占用（2026-12-29，基于 debdc93）
+
+### 10.1 调研与证据等级
+
+| 结论 | 证据等级 | 来源 / 事实 |
+|---|---|---|
+| ListBox/ListView 默认启用 UI 虚拟化；ItemsControl 需 ItemsPanel 为 `VirtualizingStackPanel` + `IsVirtualizing=True`，`CanContentScroll=False` 会静默失效；容器回收用 `VirtualizationMode=Recycling` | A1（一手文档）+ B（本机实测） | Microsoft Learn《Optimizing performance: Controls》/《优化控件性能》；本仓库旧结构 `ScrollViewer > ItemsControl` 默认 `StackPanel` → 40 目标实测 40 行全物化 |
+| `BitmapEffect` 已废弃且强制软件渲染；`Effect`（`DropShadowEffect`/`BlurEffect`）为 GPU 着色器，但增加离屏渲染通道，动画其属性时开销放大 | A1（一手文档）+ A2（代码事实） | Microsoft Learn《Bitmap Effects Overview》《What's New for Performance in WPF in .NET 3.5 SP1》；旧模板含 3 处 `DropShadowEffect` + 1 处滑块 `BlurEffect` + 2 处 `Storyboard` 循环旋转 |
+| `WindowChrome.CornerRadius` 仅在 `GlassFrameThickness=0` 时生效（即走 HRGN 圆角区域路径） | A1（一手文档）+ A2 | Microsoft Learn《WindowChrome.CornerRadius Property》；旧版自建 `CreateRoundRectRgn` + `SetWindowRgn` + `RectangleGeometry` 裁切，运行时 `GetWindowRgn` = `COMPLEXREGION` |
+| PublishReadyToRun 在 WPF/.NET 10 无启动收益且体积 +244 KB | B（本仓库实测，§7） | 维持不启用 |
+
+### 10.2 结构指标（改动前 HEAD debdc93 → 改动后）
+
+| 指标 | 改动前 | 改动后 | 说明 |
+|---|---|---|---|
+| `Theme.Controls.xaml` ControlTemplate 数 | 25 | **20** | `BtnSmall`/`LinkButtonDanger`/`TrayMenuItemDanger` 改为 `BasedOn` 合并；`BtnCaptionClose` 并入 `BtnCaption` |
+| `DropShadowEffect` / `BlurEffect` / `Storyboard` | 4 / 1 / 2 | **0 / 0 / 0** | 含 `WindowPickerWindow` HUD 的阴影；刷新按钮改为文字「刷新/刷新中」，单卡 spinner 删除 |
+| `LinearGradientBrush` | 4 | **0** | 标题栏/底栏改纯色 |
+| `CornerRadius`（Controls / MainWindow / Picker / UpdateDialog） | 27 / 6 / 8 / 1 | **0 / 0 / 0 / 0** | 全部直角；`Ellipse` 9→0 |
+| `MainWindow.xaml` 行数 | 380 | 368 | 列表改为 `ItemsControl` 自定义模板内嵌 `ScrollViewer + ItemsPresenter + VirtualizingStackPanel` |
+| 主窗运行时区域 / 分层样式 | `COMPLEXREGION` / 非 layered | **`SIMPLEREGION`（矩形）/ 非 layered** | `WS_EX_LAYERED` 始终未设置 |
+| 死代码 | `TargetViewModel.SetShot(DrawingBitmap)`/`ShotVisible`/`AliasVisible`/`SetRefreshing`/`SetAnimationsEnabled`；`MainViewModel.StatusText`/`StatusColor`/`BadgeText` | 删除 | 同步删除 `MainWindow` 裁切/HRGN/动画同步逻辑（`WindowGeometry`、`ApplyOuterRegion`、`UpdateFrameClip`） |
+| 缩略图抓取尺寸 | 100×48（显示 64×36 再缩放） | **64×36**（=显示尺寸） | 按需：`_uiActive` 门控，隐藏/最小化不抓，重新可见补抓 `HasShot=false` |
+
+### 10.3 同口径 A/B（交替运行，4070S-vm，Windows 11 IoT LTSC，8 vCPU，12 GB，96 DPI，1920×1080）
+
+测试条件：目标为 5 个 WinForms 固定窗（480×320，位于主窗右侧）；`wt_p3.py` 采样（`GetProcessTimes` CPU、`GetProcessMemoryInfo` WS/Priv、`GetGuiResources` GDI/USER、句柄/线程、`GetWindowRgn`、UIA 树）；VM 内有 Docker/Trae/Doubao 等常驻负载；**按用户指示不跑长测**，每组 n=2–3 轮交替，取中位数。
+
+**A. 主窗可见 + 5 目标（n=3 轮交替，每轮 settle 8s + 采样 12s）**
+
+| 指标 | 旧（debdc93） | 新（P3） | 变化 |
+|---|---|---|---|
+| 工作集 WS | 136.54 MB（135.40–137.01） | **128.95 MB**（128.57–129.84） | −7.6 MB（−5.6%） |
+| 私有内存 Priv | 63.89 MB（63.81–64.25） | **57.85 MB**（57.30–58.60） | −6.0 MB（−9.5%） |
+| 空闲 CPU（单核 %，含目标轮询） | 3.255%（2.474 / 3.255 / 3.776） | **0.652%**（1.823 / 0.652 / 0.520） | 中位数 −80%；两轮区间不重叠（旧最低 2.474 > 新最高 1.823） |
+| GDI / USER / 句柄 / 线程 | 43 / 49 / 586 / 33 | 42 / 48 / 583 / 33 | 各 −1 / −1 / −3 / 0 |
+| 主窗区域 | `COMPLEXREGION` | `SIMPLEREGION` | 圆角 HRGN 已去掉 |
+
+> 两帧差分（间隔 0.45s）新旧均为 0 像素变化 → 旧版可见态并非装饰动画在跑；空闲 CPU 差异的根因未逐项拆解（候选：圆角 HRGN 窗口区域与主题/行模板 Effect 在可见窗上的合成开销），只记录实测差异，不断言单一原因。
+
+**B. 静默启动 `/startup` + 5 目标（主窗隐藏；n=3 轮交替，settle 8s + 采样 12s）**
+
+| 指标 | 旧（debdc93） | 新（P3） | 变化 |
+|---|---|---|---|
+| 工作集 WS | 83.94 MB（83.86–84.10） | **81.87 MB**（81.86–81.91） | −2.1 MB（−2.5%） |
+| 私有内存 Priv | 27.58 MB（27.44–27.68） | **26.67 MB**（26.66–26.77） | −0.9 MB（−3.3%） |
+| 线程 / 句柄 / GDI / USER | 16 / 407 / 18 / 22 | **11 / 384 / 17 / 20** | −5 / −23 / −1 / −2 |
+| 空闲 CPU（单核 %） | 1.042%（1.172 / 0.651 / 1.042） | 0.651%（0.651 / 0.521 / 0.652） | 中位数下降但区间相接（旧最低 = 新最高），受噪声影响，不单独断言 |
+
+> 差异来源（代码事实）：旧版 `/startup` 在 `BindTarget` 时对每个目标立即 `PrintWindow` 抓图并保留缩略图位图与抓图工作线程；新版按需抓图，隐藏态零抓图（重新显示主窗时补抓 `HasShot=false`）。
+
+**C. 40 目标列表虚拟化（5 实 + 35 不存在；主窗可见；n=2 轮交替）**
+
+| 指标 | 旧（debdc93） | 新（P3） | 变化 |
+|---|---|---|---|
+| UIA 树节点总数（已物化视觉树代理） | 304 | **119** | −185（−61%） |
+| 行容器（DataItem）/ 缩略图 Image / Button | 40 / 40 / 62 | **10 / 10 / 30** | 只物化可视 10 行（视口 ~8 行 + 缓存） |
+| 工作集 WS / 私有 Priv | 148.24 / 74.04 MB | **142.07 / 70.21 MB** | −6.2 MB（−4.2%）/ −3.8 MB（−5.2%） |
+| 空闲 CPU（单核 %） | 0.625%（0.938 / 0.313） | 1.094%（0.938 / 1.250） | 2 轮噪声大（autoBind 扫描周期与 VM 负载），不据此下结论 |
+
+**D. 启动耗时（0 目标，热缓存，n=7 × 2 轮交替；计时到托盘 `TaskbarIcon` / 可见主窗 / `WaitForInputIdle`）**
+
+| 场景 | 指标 | 旧（debdc93） | 新（P3） |
+|---|---|---|---|
+| 静默 `/startup` | 托盘就绪 | 396.2 / 369.0 ms | 369.7 / 378.0 ms |
+| 正常启动 | 主窗可见 | 594.2 / 597.9 ms | 689.3 / 565.9 ms |
+| 正常启动 | UI 空闲 | 710.0 / 720.1 ms | 789.9 / 682.6 ms |
+
+> 正常启动 4 组区间重叠（新 r0 受 VM 负载抖动偏高、r1 反向偏低），**结论：启动无显著回退**；静默启动差异在噪声范围内。ReadyToRun 沿用 §7 结论（不启用）。
+
+### 10.4 回归（Release，`dotnet 10.0.405`）
+
+- 构建：`dotnet build WindowTinter.Wpf -c Release` 0 警告 0 错误；单测 65/65 通过（`SettingsMigrationTests` 等旧配置兼容守门保持通过）。
+- 行为回归：`wt_p1.py behavior` 16/16 通过（Z 序紧邻、alpha=127、隐藏/显示、最小化/还原、移动跟随、前台切换、目标销毁、22s 自动重绑）。
+- 界面交互冒烟（最终发布 exe）：选中/别名落盘/滑块自定义→恢复全局/单卡停用→启用全部通过；拾取器 HUD（无圆角阴影）命中目标并绑定成功、行缩略图出现。
+- 仓库检查 `check_repo.py` PASS；死样式审计仅剩 3 个文件内自引用 key（`ScrollThumb`/`FocusRingInner`/`RowButton`）。
+- 未测：高 DPI、24h soak（用户明确不跑长测）、真实干净桌面环境、旧版可见态空闲 CPU 差异的逐项拆解。

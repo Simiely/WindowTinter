@@ -25,8 +25,8 @@
             <!-- 目标高亮：2px 蓝描边 + 四角标 + 尺寸标签 -->
             <Canvas x:Name="TargetFrame" Visibility="Collapsed" IsHitTestVisible="False">
                 <Grid x:Name="FrameVisual" Width="200" Height="120">
-                    <Border BorderBrush="#E60A84FF" BorderThickness="2" CornerRadius="7"/>
-                    <Border BorderBrush="#330A84FF" BorderThickness="6" CornerRadius="10" Margin="-4"/>
+                    <Border BorderBrush="#E60A84FF" BorderThickness="2"/>
+                    <Border BorderBrush="#330A84FF" BorderThickness="6" Margin="-4"/>
 
                     <Path HorizontalAlignment="Left" VerticalAlignment="Top" Margin="-9,-9,0,0" Width="22" Height="22"
                           Data="M2,20 L2,2 L20,2" Stroke="{StaticResource Accent}" StrokeThickness="3" StrokeLineJoin="Round"/>
@@ -38,7 +38,7 @@
                           Data="M0,18 L18,18 L18,0" Stroke="{StaticResource Accent}" StrokeThickness="3" StrokeLineJoin="Round"/>
 
                     <Border x:Name="TargetLabel" Background="#E60C0D10" BorderBrush="#29FFFFFF" BorderThickness="1"
-                            CornerRadius="7" Padding="9,4" HorizontalAlignment="Left" VerticalAlignment="Top"
+                            Padding="9,4" HorizontalAlignment="Left" VerticalAlignment="Top"
                             Margin="0,-36,0,0">
                         <StackPanel Orientation="Horizontal">
                             <TextBlock x:Name="TargetLabelText" FontSize="10" Foreground="{StaticResource Text1}"/>
@@ -53,10 +53,7 @@
         <!-- 左侧 HUD（宽 304，避开目标窗自动换边） -->
         <Canvas>
             <Border x:Name="Hud" Width="304" Canvas.Left="16" Canvas.Top="32" Background="#F226262A"
-                    BorderBrush="#29FFFFFF" BorderThickness="1" CornerRadius="14" Padding="16">
-                <Border.Effect>
-                    <DropShadowEffect Color="#000000" BlurRadius="30" ShadowDepth="10" Opacity="0.55"/>
-                </Border.Effect>
+                    BorderBrush="#29FFFFFF" BorderThickness="1" Padding="16">
                 <StackPanel>
                     <!-- 头部 -->
                     <Grid Margin="0,0,0,14">
@@ -65,7 +62,7 @@
                             <ColumnDefinition Width="*"/>
                             <ColumnDefinition Width="Auto"/>
                         </Grid.ColumnDefinitions>
-                        <Border Width="38" Height="38" CornerRadius="10" Background="#1FFF453A" BorderBrush="#4DFF453A"
+                        <Border Width="38" Height="38" Background="#1FFF453A" BorderBrush="#4DFF453A"
                                 BorderThickness="1" VerticalAlignment="Center">
                             <Path Width="18" Height="18" Stroke="{StaticResource Accent}" StrokeThickness="1.6"
                                   Data="M9,1 A8,8 0 0 1 17,9 M9,17 A8,8 0 0 1 1,9 M9,1 A8,8 0 0 0 1,9 M9,17 A8,8 0 0 0 17,9"
@@ -76,7 +73,7 @@
                             <TextBlock Text="把鼠标移到想压暗的窗口上" FontSize="9.5" Foreground="{StaticResource Text3}"
                                        Margin="0,2,0,0"/>
                         </StackPanel>
-                        <Border Grid.Column="2" Height="20" CornerRadius="5" Background="{StaticResource InsetBg}"
+                        <Border Grid.Column="2" Height="20" Background="{StaticResource InsetBg}"
                                 BorderBrush="{StaticResource LineSoftHover}" BorderThickness="1" Padding="7,0"
                                 VerticalAlignment="Center">
                             <TextBlock Text="Esc" FontSize="9" Foreground="{StaticResource Text3}" VerticalAlignment="Center"/>
@@ -85,22 +82,22 @@
 
                     <!-- 实时命中卡片 -->
                     <Border Background="{StaticResource InsetBg}" BorderBrush="{StaticResource LineSoft}" BorderThickness="1"
-                            CornerRadius="9" Padding="12,10" Margin="0,0,0,12">
+                            Padding="12,10" Margin="0,0,0,12">
                         <Grid>
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="Auto"/>
                                 <ColumnDefinition Width="*"/>
                                 <ColumnDefinition Width="Auto"/>
                             </Grid.ColumnDefinitions>
-                            <Ellipse x:Name="HudDot" Grid.Column="0" Width="6" Height="6" Fill="{StaticResource Off}"
-                                     VerticalAlignment="Top" Margin="0,5,0,0"/>
+                            <Rectangle x:Name="HudDot" Grid.Column="0" Width="6" Height="6" Fill="{StaticResource Off}"
+                                       VerticalAlignment="Top" Margin="0,5,0,0"/>
                             <StackPanel Grid.Column="1" Margin="8,0,8,0">
                                 <TextBlock x:Name="HudTitle" Text="移动鼠标选择目标" FontSize="11" FontWeight="SemiBold"
                                            TextTrimming="CharacterEllipsis"/>
                                 <TextBlock x:Name="HudMeta" Text="尚未命中任何窗口" FontSize="9" Foreground="{StaticResource Text3}"
                                            Margin="0,2,0,0" TextTrimming="CharacterEllipsis"/>
                             </StackPanel>
-                            <Border Grid.Column="2" Height="18" CornerRadius="4" Background="{StaticResource BadgeBg}"
+                            <Border Grid.Column="2" Height="18" Background="{StaticResource BadgeBg}"
                                     BorderBrush="{StaticResource BadgeBorder}" BorderThickness="1" Padding="5,0"
                                     VerticalAlignment="Center">
                                 <TextBlock Text="待绑定" FontSize="8.5" Foreground="{StaticResource BadgeText}" VerticalAlignment="Center"/>

@@ -184,8 +184,8 @@ namespace WindowTinter.ViewModels
             _entries.Add(entry);
             UpdateBoundHandles();
             entry.Tracker.RefreshNow();
-            // 启动时绑定目标 → 自动快照（用户首次启动看到卡片即有图）
-            RefreshTargetSnapshot(info);
+            // 按需快照：主窗可见时才抓（静默启动 /startup 不抓，首次显示时由 SetUiActive 补抓）
+            if (_uiActive) RefreshTargetSnapshot(info);
 
             if (refreshUI) SyncUI();
 

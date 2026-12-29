@@ -62,8 +62,8 @@ namespace WindowTinter.Views
         /// <summary>窗口是否真正"打开"（可见且非最小化）——托盘菜单文案与开合判断。</summary>
         private bool IsWindowOpen() => IsVisible && WindowState != WindowState.Minimized;
 
-        /// <summary>仅在窗口可见且非最小化时允许循环动画（spinner）播放。</summary>
-        private void SyncAnimations() => _vm.SetAnimationsEnabled(IsWindowOpen());
+        /// <summary>窗口可见且非最小化时视为 UI 激活：自动抓快照只在该状态下进行（按需）。</summary>
+        private void SyncUiActive() => _vm.SetUiActive(IsWindowOpen());
 
         /// <summary>开合切换（对齐 WinForms Tray.ToggleWindow）。</summary>
         private void ToggleWindow()

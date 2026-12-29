@@ -44,7 +44,6 @@ namespace WindowTinter.ViewModels
                 else
                 {
                     var nvm = new TargetViewModel(this, info);
-                    nvm.SetAnimationsEnabled(_animationsEnabled);
                     nvm.UpdateEntry(FindEntry(info));
                     _vmByInfo[info] = nvm;
                     Targets.Add(nvm);
@@ -61,8 +60,6 @@ namespace WindowTinter.ViewModels
         private void SyncUI()
         {
             try { RebuildTargetList(); } catch { }
-            OnPropertyChanged(nameof(StatusText));
-            OnPropertyChanged(nameof(BadgeText));
             RaiseSliderProperties();
             foreach (var vm in _vmByInfo.Values) { vm.RefreshCardVisuals(); vm.RefreshMeta(); }
             RefreshView();
@@ -226,41 +223,6 @@ namespace WindowTinter.ViewModels
             OnPropertyChanged(nameof(CustomSummaryText));
             OnPropertyChanged(nameof(GlobalDefaultsText));
             OnPropertyChanged(nameof(RestoreGlobalVisible));
-        }
-
-        // ── 状态文案（对齐 UI_REDESIGN：无 ● 前缀、无 — 破折号，状态由左侧/右侧圆点表达）──
-        public string StatusText
-        {
-            get
-            {
-                int total = _settings.Targets.Count;
-                int active = ActiveCount;
-                int pending = PendingCount;
-                int disabled = DisabledCount;
-                return !_settings.Enabled ? "⏸ 已暂停"
-                    : total == 0 ? "等待选择窗口…"
-                    : pending > 0 ? $"{active} 个监控中, {pending} 个待激活"
-                    : disabled > 0 ? $"{active} 个监控中, {disabled} 个已停用"
-                    : $"监控中 {active} 个窗口";
-            }
-        }
-
-        private static readonly Brush StatusOnBrush = Freeze(new SolidColorBrush(Color.FromRgb(0xFF, 0x92, 0x92)));
-        private static readonly Brush StatusOffBrush = Freeze(new SolidColorBrush(Color.FromRgb(0x6B, 0x72, 0x80)));
-        public Brush StatusColor => _settings.Enabled ? StatusOnBrush : StatusOffBrush;
-
-        private static Brush Freeze(SolidColorBrush b) { b.Freeze(); return b; }
-
-        public string BadgeText
-        {
-            get
-            {
-                if (_settings.Targets.Count == 0) return "";
-                int a = ActiveCount;
-                int p = PendingCount;
-                string text = p > 0 ? $"{a} 监控 · {p} 待激活" : $"{a} 监控";
-                return DisabledCount > 0 ? $"{text} · {DisabledCount} 停用" : text;
-            }
         }
 
     }

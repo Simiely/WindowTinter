@@ -4,7 +4,7 @@
         Title="检查更新" Width="404" SizeToContent="Height" ResizeMode="NoResize"
         WindowStartupLocation="CenterOwner" Background="{StaticResource Bg}"
         ShowInTaskbar="False" UseLayoutRounding="True">
-    <Border Background="{StaticResource Card}" CornerRadius="23" Margin="12" Padding="18,16">
+    <Border Background="{StaticResource Card}" Padding="18,16">
         <StackPanel>
             <TextBlock Text="软件更新" FontSize="16" FontWeight="Bold"/>
             <TextBlock x:Name="CurrentText" FontSize="11" Foreground="{StaticResource Text3}" Margin="0,4,0,0"/>

@@ -3,6 +3,23 @@
 > 按版本从新到旧。开发入口见 [DEVELOPMENT.md](DEVELOPMENT.md)；更早的问题记录见 [docs/history/](docs/history/README.md)。
 > 版本号说明：WPF 重写阶段内部曾以「v11」指代；自 7.2.0 起统一使用 csproj 里的语义化版本。
 
+## 未发布（agent 优化：深色极简 UI 与资源占用 · P3）
+
+> 构建 0 警告；单测 65/65；`behavior` 16/16；UI 交互冒烟（含拾取器）通过；`check_repo.py` PASS。按用户指示不跑长测，同口径交替 A/B（n=2–3 轮）见 `docs/PERFORMANCE.md` §10。
+
+### 深色极简（仅深色、普通矩形不透明）
+- **主窗改普通矩形不透明窗口**：`WindowChrome.CornerRadius=0`；删除 `WindowGeometry`、`ApplyOuterRegion()`（`CreateRoundRectRgn` + `SetWindowRgn`）与 `RootContent.Clip` 裁切及其 `SizeChanged/StateChanged/DpiChanged` 重建；运行时窗口区域 `COMPLEXREGION` → `SIMPLEREGION`（矩形），不设 `AllowsTransparency`（非 layered）
+- **去圆角 / 阴影 / 渐变 / 装饰动画**：全部主题画刷改 `SolidColorBrush`（删除 4 个 `LinearGradientBrush`）；删除 4 处 `DropShadowEffect`、1 处 `BlurEffect`、2 处 `Storyboard` 循环旋转（刷新按钮为文字「刷新/刷新中」，单卡 spinner 删除）；控件/行模板/拾取器 HUD/更新对话框全部直角纯色（`CornerRadius` 27/6/8/1→0，`Ellipse` 9→0）
+- **控件最简模板**：`BtnSmall`/`LinkButtonDanger`/`TrayMenuItemDanger` 合并为 `BasedOn`，`BtnCaptionClose` 并入 `BtnCaption`（ControlTemplate 25→20）；空状态插画删除；搜索框占位文案原 DataTrigger 失效问题修复（绑定 `AncestorType=TextBox`）
+- **死代码清理**：`TargetViewModel.SetShot(DrawingBitmap)`/`ShotVisible`/`AliasVisible`/`SetRefreshing`/`SetAnimationsEnabled`；`MainViewModel.StatusText`/`StatusColor`/`BadgeText` 与动画开关
+
+### 资源占用
+- **列表虚拟化**：目标列表改 `ItemsControl` 自定义模板（内嵌 `ScrollViewer(CanContentScroll=True) + ItemsPresenter + VirtualizingStackPanel`，`Recycling` + 像素滚动）；40 目标时物化行 40→10、UIA 节点 304→119（−61%），WS −6.2 MB / Priv −3.8 MB
+- **缩略图按需 + 小型化**：`_uiActive`（主窗可见且非最小化）门控，静默启动 `/startup`、收托盘、最小化不抓图；重新可见只为 `HasShot=false` 补抓；抓图尺寸 100×48 → 64×36（=显示尺寸）；隐藏态 5 目标线程 16→11、句柄 407→384、WS −2.1 MB
+- **可见态空闲资源**：5 目标 + 主窗可见交替 A/B：WS 136.54→128.95 MB（−5.6%）、Priv 63.89→57.85 MB（−9.5%）、空闲 CPU 中位 3.255%→0.652%（范围不重叠）；启动耗时无显著回退
+- **PublishReadyToRun**：评估后维持不启用（沿用 `PERFORMANCE.md` §7 实测：无启动收益、体积 +244 KB）
+- **不变项**：P1 效果层（`TargetState`/`Sync`/共享 ticker/黑底板 Z 序/自动重绑）与 `Settings` 兼容零改动
+
 ## 未发布（agent 优化：UI 一屏两区收口 · P2 底座 3）
 
 > 构建 0 警告；单测 65 例通过（原 66 例中 2 例调参/越界用例合并为 1 例「旧配置字段被忽略且不误标迁移」守门用例）。按用户指示，小体量 UI 改动不跑长时间测试：1 轮 16 项行为走查 + 1 次界面交互冒烟。

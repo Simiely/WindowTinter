@@ -9,8 +9,8 @@
 | 桌面（图标层）压暗 | 拾取器显式排除 `Progman` / `WorkerW`；没有其它压暗桌面的入口 | `Views/WindowPickerWindow.xaml.cs` 的目标过滤 |
 | 任务栏压暗 | 拾取器排除 `Shell_TrayWnd` / `Shell_SecondaryTrayWnd` | 同上 |
 | 全局热键 | 没有 `RegisterHotKey`；快捷键只在主窗口有焦点时生效 | `Views/MainWindow.xaml.cs` 的 `PreviewKeyDown` |
-| 窗口外形圆角调节 | 主窗四参数固定为 `WindowGeometry` 常量 23 / 14 / 13 / 0，不提供快捷键或配置项 | `Views/MainWindow.xaml.cs` |
-| 双列布局 | 单列行列表 + 右侧属性面板；旧配置 `CardsPerRow` 被忽略 | `Themes/Theme.Controls.xaml` 的 `TargetRowTemplate` |
+| 主窗口外形圆角 / 阴影 / 主题切换 | 主窗固定为普通矩形不透明窗口（深色极简，无窗口圆角、无阴影 / 渐变 / 装饰动画）；不提供窗口外形调参、浅色主题 | `Views/MainWindow.xaml`、`Themes/Theme.Primitives.xaml` |
+| 双列布局 | 单列虚拟化行列表 + 右侧属性面板；旧配置 `CardsPerRow` 被忽略 | `Views/MainWindow.xaml` 的 `TargetRowTemplate` |
 | 安装器 / 增量更新 / 签名校验 | 在线更新只做**整包替换**（下载 zip → 校验 → 重启换 exe）；没有安装器、增量 diff 与代码签名校验 | `Services/Update/`、`Views/UpdateDialog.xaml` |
 | 逐像素压暗（借用目标的分层表面做 ULW AlphaBlend） | 不做。目标窗口的 `WS_EX_LAYERED` 表面在被压暗进程之外，跨进程无法接管其位图；`UpdateLayeredWindow` 只用于自绘黑底板。压暗始终是「整窗 alpha + 底板压黑」 | `Services/EffectApplier.cs`、`Services/BlackPlate.cs` |
 
@@ -28,9 +28,9 @@
 
 ## 3. 尚未验证（明确标注）
 
-- **125% / 150% / 200% 缩放下的圆角缝隙**：设备像素半径用 `ceil(R * DpiScaleX)`，理论取整最多多 0.5px；外轮廓与描边弧之间本就有 9 DIP 的设计间隙，理论上不会形成 1px 缝，但**本机只有 96 DPI，未实测**。
+- **125% / 150% / 200% 缩放下的主窗与底板**：主窗已无圆角 HRGN/内容裁切（P3 去掉 DPI 相关裁切换算）；底板圆角半径仍按 `ceil(R * DpiScaleX)` 下发设备像素。**本机只有 96 DPI，高 DPI 未实测**。
 - **混合 DPI 多屏**：manifest 声明 `PerMonitorV2`，底板吞 `WM_DPICHANGED`；跨不同缩放率显示器拖动的实际表现**未实测**。
-- **有目标 / 多目标运行时的 CPU 与内存**：只测过空闲无目标（见 `PERFORMANCE.md`）。
+- **有目标 / 多目标运行时的 CPU 与内存**：P1/P3 在 4070S-vm（非干净环境）测过 1/3/5 目标与 40 目标列表的短时资源（见 `PERFORMANCE.md` §8–§10），**未做干净环境与长时间复测**。
 - **长时间驻留的内存增长**：未做 24h+ soak 测试。
 - **高对比度主题、屏幕阅读器、键盘全流程无障碍**：未验证。
 - **ARM64 / .NET 8 运行时**：只声明与测试 x64 + .NET 10 Desktop Runtime。

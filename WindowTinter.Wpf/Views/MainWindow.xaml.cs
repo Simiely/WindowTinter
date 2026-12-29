@@ -1,30 +1,17 @@
-using System;
+﻿using System;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Interop;
-using System.Windows.Media;
-using System.Windows.Shell;
 using WindowTinter.ViewModels;
 
 namespace WindowTinter.Views
 {
-    /// <summary>主窗口圆角四参数（逐像素定稿；唯一来源，XAML 通过 x:Static 引用）。</summary>
-    public static class WindowGeometry
-    {
-        public const int OuterRadius = 23;   // 窗口外轮廓（HRGN / WindowChrome）
-        public const int FrameRadius = 14;   // 根 Border 描边弧
-        public const int ClipRadius = 13;    // 根内容裁切
-        public const int ClipInset = 0;      // 裁切矩形相对窗口边缘的内缩
-        public static CornerRadius OuterCorner => new CornerRadius(OuterRadius);
-        public static CornerRadius FrameCorner => new CornerRadius(FrameRadius);
-    }
-
     /// <summary>
-    /// 主窗口：一屏两区（左目标行列表 + 右属性/设置面板）。DataContext = MainViewModel。
-    /// 关闭拦截：勾选"最小化到托盘"时隐藏驻留（效果继续）；真实退出（托盘退出）才释放全部。
+    /// 主窗口：普通矩形不透明窗口（无圆角 HRGN、无内容裁切、无阴影/渐变），一屏两区（左目标行列表 + 右属性/设置面板）。
+    /// DataContext = MainViewModel。关闭拦截：勾选"最小化到托盘"时隐藏驻留（效果继续）；真实退出（托盘退出）才释放全部。
     /// </summary>
     public partial class MainWindow : Window
     {
@@ -40,10 +27,10 @@ namespace WindowTinter.Views
             // 版本展示统一从程序集读取（csproj 是唯一来源，禁止硬编码版本号）
             Title = string.IsNullOrEmpty(_vm.AppVersion) ? "暗幕" : $"暗幕 {_vm.AppVersion}";
             Closing += OnClosing;
-            // 收托盘 / 最小化时关闭 spinner 等循环动画（WPF 不会因不可见自动停）
-            IsVisibleChanged += (_, _) => SyncAnimations();
-            StateChanged += (_, _) => SyncAnimations();
-            // 加载 → 恢复窗口状态 → 构建托盘
+            // 窗口可见/最小化切换：主窗不可见时不自动抓快照（按需），重新可见时补齐缺失缩略图
+            IsVisibleChanged += (_, _) => SyncUiActive();
+            StateChanged += (_, _) => SyncUiActive();
+            // 加载 → 恢复窗口状态 + 最大化钳制
             SourceInitialized += (_, _) => { RestoreWindowState(); InstallMaximizeClamp(); };
             // 托盘必须在这里建：静默启动时窗口从不 Show，Loaded 永不到达，托盘图标不能依赖它
             BuildTray();
@@ -53,75 +40,6 @@ namespace WindowTinter.Views
                 AdaptEmptyHeight();
             };
             _vm.Targets.CollectionChanged += (_, _) => AdaptEmptyHeight();
-            // 标题栏深色（immersive dark mode），与背景 #1E1E1E 协调
-            WindowTheme.EnableDarkTitleBar(this);
-            // 主窗圆角：根 Border 描弧；内容按内圆角裁切，最大化时窗口为直角则同步取消
-            RootContent.SizeChanged += (_, _) => UpdateFrameClip();
-            StateChanged += (_, _) => UpdateFrameClip();
-            DpiChanged += (_, _) => UpdateFrameClip();
-        }
-
-        /// <summary>
-        /// 圆角收口：根 Border 画外轮廓与 1px 描边，根内容 Grid 按内圆角裁切，
-        /// 避免标题栏/底栏的矩形底色越过 1px 弧线。最大化时切直角并取消裁切。
-        /// </summary>
-        // Clip 缓存：SizeChanged 也会被非窗口尺寸的布局变化触发，参数没变就不重建几何对象
-        private double _lastClipW = -1, _lastClipH = -1, _lastClipInset = -1;
-        private int _lastClipRadius = -1;
-        private bool _lastClipMaximized;
-
-        private void UpdateFrameClip()
-        {
-            if (RootFrame == null || RootContent == null) return;
-            bool maximized = WindowState == WindowState.Maximized;
-            RootFrame.CornerRadius = new CornerRadius(maximized ? 0 : WindowGeometry.FrameRadius);
-
-            double w = RootContent.ActualWidth, h = RootContent.ActualHeight;
-            double inset = maximized ? 0 : WindowGeometry.ClipInset;
-
-            bool same = Math.Abs(w - _lastClipW) < 0.5 && Math.Abs(h - _lastClipH) < 0.5
-                && inset == _lastClipInset && WindowGeometry.ClipRadius == _lastClipRadius
-                && maximized == _lastClipMaximized;
-            if (!same)
-            {
-                _lastClipW = w; _lastClipH = h; _lastClipInset = inset;
-                _lastClipRadius = WindowGeometry.ClipRadius; _lastClipMaximized = maximized;
-
-                if (maximized || w <= 0 || h <= 0 || w - inset * 2 <= 0 || h - inset * 2 <= 0)
-                {
-                    RootContent.Clip = null;
-                }
-                else
-                {
-                    RootContent.Clip = new RectangleGeometry(
-                        new Rect(inset, inset, w - inset * 2, h - inset * 2),
-                        WindowGeometry.ClipRadius, WindowGeometry.ClipRadius);
-                }
-            }
-
-            ApplyOuterRegion(maximized);
-        }
-
-        /// <summary>
-        /// 直接 SetWindowRgn 重画外轮廓：WindowChrome 的 CornerRadius 运行时改动只触发重绘，
-        /// 其 _SetRoundingRegion 在窗口状态未变时直接 return，不会重建 HRGN，所以按同一算法自己重建。
-        /// 最大化仍交给 WindowChrome 的直角区域，避免在满屏窗口里挖圆角。
-        /// </summary>
-        private void ApplyOuterRegion(bool maximized)
-        {
-            if (maximized || WindowState == WindowState.Minimized) return;
-            var hwnd = new WindowInteropHelper(this).Handle;
-            if (hwnd == IntPtr.Zero || ActualWidth <= 0 || ActualHeight <= 0) return;
-
-            var dpi = VisualTreeHelper.GetDpi(this);
-            int pw = (int)Math.Ceiling(ActualWidth * dpi.DpiScaleX);
-            int ph = (int)Math.Ceiling(ActualHeight * dpi.DpiScaleY);
-            int r = (int)Math.Ceiling(WindowGeometry.OuterRadius * dpi.DpiScaleX);
-            // 与 WindowChromeWorker 一致：右下各补 1px，半径按设备像素取整
-            IntPtr rgn = Native.CreateRoundRectRgn(0, 0, pw + 1, ph + 1, r, r);
-            if (rgn == IntPtr.Zero) return;
-            if (Native.SetWindowRgn(hwnd, rgn, true) == 0)
-                Native.DeleteObject(rgn);   // 失败时区域仍归我们；成功由系统接管
         }
 
         /// <summary>

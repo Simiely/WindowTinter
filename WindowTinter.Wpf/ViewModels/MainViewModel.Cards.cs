@@ -86,7 +86,7 @@ namespace WindowTinter.ViewModels
                 if (!_entries.Any(e => e.Info == vm.Info)) BindTarget(vm.Info, refreshUI: false);
                 var entry = FindEntry(vm.Info);
                 if (entry != null) ApplyMaskNow(entry);
-                RefreshTargetSnapshot(vm.Info);
+                if (_uiActive) RefreshTargetSnapshot(vm.Info);
             }
             else
             {
@@ -168,7 +168,7 @@ namespace WindowTinter.ViewModels
             SyncUI();
             // 添加窗口后立即生成快照：BindTarget 内的快照发生在 SyncUI（建卡片 VM）之前，
             // FindVm 为 null 会被丢弃——此处 SyncUI 已完成，必须补一次才能让新卡片立刻出图。
-            RefreshTargetSnapshot(info);
+            if (_uiActive) RefreshTargetSnapshot(info);
         }
 
         /// <summary>删除目标（×）：先确认再移除——解绑会立刻还原窗口，误点无法撤销。</summary>

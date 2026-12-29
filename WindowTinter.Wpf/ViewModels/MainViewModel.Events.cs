@@ -162,11 +162,14 @@ namespace WindowTinter.ViewModels
                 var match = _entries.FirstOrDefault(e => e.Tracker.TargetHandle == h);
                 match?.Tracker.RefreshNow();
             }
-            // 快照放在刷新之后：几何已更新，抓图更接近最终画面
-            foreach (var h in shots)
+            // 快照放在刷新之后：几何已更新，抓图更接近最终画面；主窗不可见时不自动抓（按需）
+            if (_uiActive)
             {
-                var match = _entries.FirstOrDefault(e => e.Tracker.TargetHandle == h);
-                if (match != null) RefreshTargetSnapshot(match.Info);
+                foreach (var h in shots)
+                {
+                    var match = _entries.FirstOrDefault(e => e.Tracker.TargetHandle == h);
+                    if (match != null) RefreshTargetSnapshot(match.Info);
+                }
             }
         }
 

@@ -36,9 +36,14 @@
 
 不要为了简化把 `OriginalExStyle / OriginalLayered / OriginalAlpha / OriginalTopmost` 删掉、退出时一律写 255 并移除 `WS_EX_LAYERED`。浏览器等原生分层窗口会被改坏（历史 bug）。还原必须只回滚本程序改动过的部分，这是不可简化的复杂度。
 
-## 7. 不要给圆角加更多自动「对齐」逻辑
+## 7. 主窗口不再做自绘圆角 / 阴影 / 渐变 / 装饰动画（P3）
 
-主窗四参数（外轮廓 / 描边弧 / 裁切 / 内缩）是逐像素试出来的（23/14/13/0），已固化为 `WindowGeometry` 常量（唯一来源，XAML `x:Static` + 代码共用），不再提供快捷键或配置调参。不要再写「自动推导 = outer-1」之类的规则：此前正是 `clip = outer - 1` 的假设导致外轮廓与描边弧不重合、四角出现黑缝（commit `a30dc4f`、`565572a`）。确需改值只改 `WindowGeometry` 并重新走 96 DPI 目检。
+P3 起主窗是普通矩形不透明窗口：`WindowChrome.CornerRadius=0`、无 `SetWindowRgn` 圆角（运行时区域为矩形 `SIMPLEREGION`）、无 `AllowsTransparency`、根 `Border` 与全部控件模板无 `CornerRadius`、全主题纯色（无 `LinearGradientBrush`）、无 `DropShadowEffect`/`BlurEffect`、无 `Storyboard` 装饰动画（刷新按钮为文字「刷新/刷新中」）。
+
+- **为什么删掉旧的 `WindowGeometry` 四参数（23/14/13/0）与 `ApplyOuterRegion`**：历史四参数是逐像素试出来的（曾因 `clip = outer - 1` 出现黑缝，commit `a30dc4f`、`565572a`），但圆角外形需要每次 `SizeChanged/StateChanged/DpiChanged` 重建 HRGN + `RectangleGeometry` 裁切，并让窗口走圆角区域合成；用户明确要求深色极简、普通矩形不透明，圆角/阴影/渐变/装饰动画全部去掉，因此不再保留任何窗口外形圆角逻辑，也不要再恢复「自动推导对齐」类规则。
+- **为什么保留 `WindowChrome`（仅 `CornerRadius=0`）**：`WindowStyle=None` 下需要它提供拖动区、缩放边框命中与 Win11 贴靠布局；它不引入透明/分层或圆角（运行时区域是矩形）。若改成 `SingleBorderWindow` 会换回系统标题栏，属于未要求的 UI 改动。
+- **目标窗口的圆角不在本决策范围**：黑底板仍按目标配置的圆角半径 `CreateRoundRectRgn + SetWindowRgn`（这是压暗效果的一部分，不是主窗装饰）。
+- **ReadyToRun 不启用**：已实测启动无收益、体积 +244 KB（`PERFORMANCE.md` §7），P3 评估后维持。
 
 ## 8. 待议 / 明确未验证，不要据此下结论
 

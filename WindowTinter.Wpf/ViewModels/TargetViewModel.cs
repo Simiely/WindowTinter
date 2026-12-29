@@ -1,9 +1,6 @@
 using System;
-using DrawingBitmap = System.Drawing.Bitmap;
 using System.Windows;
-using System.Windows.Interop;
 using System.Windows.Media;
-using System.Windows.Media.Imaging;
 
 namespace WindowTinter.ViewModels
 {
@@ -60,7 +57,6 @@ namespace WindowTinter.ViewModels
         }
         public string AliasText => Info.Alias ?? "";
         public bool HasAlias => !string.IsNullOrEmpty(Info.Alias);
-        public Visibility AliasVisible => HasAlias ? Visibility.Visible : Visibility.Collapsed;
 
         // ── 副行：暗度 / 圆角（取该目标生效值，文本在 VM 内拼装，不涉及颜色）──
         public string AlphaText => $"暗度 {_owner.EffectiveAlpha(Info)}%";
@@ -92,7 +88,6 @@ namespace WindowTinter.ViewModels
         public ImageSource ShotImage { get => _shotImage; private set { if (SetProperty(ref _shotImage, value)) OnPropertyChanged(nameof(HasShot)); } }
 
         public bool HasShot => _shotImage != null;
-        public Visibility ShotVisible => HasShot ? Visibility.Visible : Visibility.Collapsed;
 
         private bool _shotFailed;
         /// <summary>最近一次抓图失败（窗口最小化 / 受保护 / 全黑）。有旧帧时仍保留旧帧。</summary>
@@ -106,49 +101,6 @@ namespace WindowTinter.ViewModels
             _shotFailed = failed;
             OnPropertyChanged(nameof(ShotFailed));
             OnPropertyChanged(nameof(PlaceholderText));
-        }
-
-        private bool _isRefreshing;
-        private bool _animationsEnabled = true;
-
-        /// <summary>
-        /// 是否播放 spinner。窗口不可见（收托盘 / 最小化）时一律为 false：
-        /// RepeatBehavior="Forever" 的动画不会因不可见自动停，必须由这里显式关掉。
-        /// </summary>
-        public bool IsRefreshing => _isRefreshing && _animationsEnabled;
-
-        public void SetRefreshing(bool value)
-        {
-            if (_isRefreshing == value) return;
-            _isRefreshing = value;
-            OnPropertyChanged(nameof(IsRefreshing));
-        }
-
-        public void SetAnimationsEnabled(bool enabled)
-        {
-            if (_animationsEnabled == enabled) return;
-            _animationsEnabled = enabled;
-            OnPropertyChanged(nameof(IsRefreshing));
-        }
-
-        /// <summary>设置快照（消费并释放 System.Drawing.Bitmap）；null = 清空回占位。</summary>
-        public void SetShot(DrawingBitmap bmp)
-        {
-            if (bmp == null) { ShotImage = null; return; }
-            try
-            {
-                IntPtr hbit = bmp.GetHbitmap();
-                try
-                {
-                    var src = Imaging.CreateBitmapSourceFromHBitmap(
-                        hbit, IntPtr.Zero, Int32Rect.Empty, BitmapSizeOptions.FromEmptyOptions());
-                    src.Freeze();
-                    ShotImage = src;
-                }
-                finally { Native.DeleteObject(hbit); }
-            }
-            catch { ShotImage = null; }
-            finally { bmp.Dispose(); }
         }
 
         /// <summary>后台抓图路径：直接设置已 Freeze 的 BitmapSource（UI 线程调用）。</summary>
@@ -171,8 +123,6 @@ namespace WindowTinter.ViewModels
             OnPropertyChanged(nameof(WindowName));
             OnPropertyChanged(nameof(AliasText));
             OnPropertyChanged(nameof(HasAlias));
-            OnPropertyChanged(nameof(AliasVisible));
-            OnPropertyChanged(nameof(ShotVisible));
             OnPropertyChanged(nameof(PlaceholderText));
             OnPropertyChanged(nameof(IsCustomized));
             OnPropertyChanged(nameof(CustomizedVisible));

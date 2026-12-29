@@ -57,22 +57,16 @@ EffectApplier.ApplyCore → 计算 TargetState（唯一期望状态）
 - 位置：`EnsureBehind(h, visibleRect)` 对齐目标可见区域（幂等：几何/圆角/Z 序按最小差异落调用）；目标最小化 / cloak / 不可见时 `HidePlate()`。位图缓存键只有宽高——圆角走 `SetWindowRgn`，改圆角不重建位图；仅移动位置不重绘（`UpdateLayeredWindow` 只在首次显示或尺寸变化时调用）。
 - 吞掉 `WM_DPICHANGED`：底板尺寸全部用物理像素直控，窗口跨屏切换时不错位。
 
-## 5. 主窗口圆角
+## 5. 主窗口：普通矩形不透明（P3 起）
 
-四参数固定为常量（`Views/MainWindow.xaml.cs` 的 `WindowGeometry`，XAML 通过 `x:Static` 引用，代码用同一常量，唯一定义）：
+P3 去掉主窗的自绘圆角外形，改为普通矩形不透明窗口（`WindowStyle=None` + `WindowChrome` 仅负责无边框拖动/缩放命中和 Win11 贴靠布局）：
 
-| 常量 | 值 | 作用 | 落点 |
-|---|---|---|---|
-| `WindowGeometry.OuterRadius` | 23 | 窗口外轮廓 | `WindowChrome.CornerRadius` + 直接 `SetWindowRgn`（HRGN） |
-| `WindowGeometry.FrameRadius` | 14 | 根 Border 的描边弧 | `RootFrame.CornerRadius` |
-| `WindowGeometry.ClipRadius` | 13 | 内容裁切 | `RootContent.Clip = RectangleGeometry(...)` |
-| `WindowGeometry.ClipInset` | 0 | 裁切矩形相对窗口边缘内缩 | 同上 |
-
-- 不再提供快捷键调参、底栏读数与对应配置字段（P2 收口）；旧配置里的 `CornerOuter/Frame/Clip/Inset`、`CornerTuned`、`DebugCorner` 被反序列化器忽略，不影响其它字段。
-- `WindowChrome` 参数：`CaptionHeight=48`、`ResizeBorderThickness=6`、`GlassFrameThickness=0`、`UseAeroCaptionButtons=False`、`CornerRadius` 直接绑定 `WindowGeometry.OuterCorner`。
-- **为什么自己调 `SetWindowRgn`**：WPF 的 `WindowChromeWorker._SetRoundingRegion` 在窗口状态未变时直接 return，运行时改 `CornerRadius` 只触发重绘、不重建 HRGN。`ApplyOuterRegion()` 用 `CreateRoundRectRgn(0, 0, ceil(W*scale)+1, ceil(H*scale)+1, ceil(R*scale), ceil(R*scale))` 后 `SetWindowRgn`，成功后 HRGN 归系统所有（失败才 `DeleteObject`）。
-- **最大化**：`RootFrame.CornerRadius = 0`、`RootContent.Clip = null`、跳过圆角区域（交给 WindowChrome 的矩形区域）；`WM_GETMINMAXINFO` 钩子把最大化矩形钳制到显示器工作区，Win10 下不压任务栏。
-- **DPI**：半径以设备像素 `ceil(R * DpiScaleX)` 下发；`DpiChanged` 与 `SizeChanged` 都重算裁切。125%/150% 下的实际观感未实测（见 `LIMITATIONS.md`）。
+- `WindowChrome` 参数：`CaptionHeight=48`、`ResizeBorderThickness=6`、`GlassFrameThickness=0`、`UseAeroCaptionButtons=False`、`CornerRadius=0`。
+- **无分层透明**：不设 `AllowsTransparency`（`WS_EX_LAYERED` 不出现，进程不落软件渲染路径）。
+- **无 HRGN 圆角**：删除原 `WindowGeometry` 常量与 `ApplyOuterRegion()`（不再 `CreateRoundRectRgn` + `SetWindowRgn`），也删除 `RootContent.Clip` 的 `RectangleGeometry` 与 `SizeChanged/StateChanged/DpiChanged` 重算；根 `Border` 无 `CornerRadius`。运行时 `GetWindowRgn` 为 `SIMPLEREGION`（WindowChrome 的矩形区域，无圆角；旧版为 `COMPLEXREGION` 圆角区域）。
+- **无阴影/渐变/装饰动画**：主题画刷全部 `SolidColorBrush`；删除 `DropShadowEffect`/`BlurEffect`、`LinearGradientBrush`、`Storyboard`（刷新按钮改为文字「刷新/刷新中」，单卡 spinner 删除）；控件模板全部直角、纯色。
+- **最大化**：`WM_GETMINMAXINFO` 钩子仍把最大化矩形钳制到显示器工作区，Win10 下不压任务栏。
+- 旧配置里的 `CornerOuter/Frame/Clip/Inset`、`CornerTuned`、`DebugCorner` 仍被反序列化器忽略，不影响其它字段；目标窗口的圆角（黑底板 `SetWindowRgn`）不受影响。
 
 ## 6. 纯函数 / 副作用边界
 
@@ -81,7 +75,7 @@ EffectApplier.ApplyCore → 计算 TargetState（唯一期望状态）
 - `TargetInfo.Equals / GetHashCode / ToString`：身份判定（进程 + 标题，类名仅双方非空时参与）。
 - `Settings.Load` 中的格式迁移：0~255 alpha → 0~100、单窗口字段 → 列表、`GlobalTransparency` / `GlobalCornerRadius` 开关语义、`.exe` 后缀剥离、重复条目去重。旧调参 / 布局字段（`DebugCorner`、`Corner*`、`CornerTuned`、`CardsPerRow`、`GlobalPanelExpanded`）由 `System.Text.Json` 忽略，属兼容输入。`LegacyUnifiedFlag` 是纯 JSON 读取。
 - 效果差异计算：`EffectiveAlpha` / `EffectiveCorner`（读配置算值）、`targetAlpha = (100 - bgPct) * 255 / 100`。
-- 圆角几何：DIP → 设备像素的 `Math.Ceiling` 换算、裁切矩形计算。
+- 换行 / 副行 / 徽标 / 占位文案等纯 UI 派生属性（`TargetViewModel` / `MainViewModel.Ui`）。
 
 **有系统副作用（只在 UI 线程或指定线程调用）**：
 
@@ -108,3 +102,11 @@ EffectApplier.ApplyCore → 计算 TargetState（唯一期望状态）
 - `MainWindow.xaml` 只做布局：左侧目标行列表（筛选 / 搜索 / 刷新 / 行模板 / 空态 / 底栏），右侧 288px 常驻属性面板（目标属性：别名就地编辑、压暗、圆角、单卡启停、恢复全局、删除；全局默认；系统开关；关于 / 配置文件夹 / 检查更新 / GitHub / 恢复默认）。
 - 目标行模板 `TargetRowTemplate` 与 `RowButton`、`SearchBox`、`ValBox`、`ValText` 统一放 `Themes/Theme.Controls.xaml`；行本质是 `Button`（`Command=SelectCommand`），键盘 Enter/Space 与鼠标点击同路径，MainWindow 代码隐藏不再持有行点击处理器。
 - 选中目标的状态变化通过 `SelectedTarget` 变更通知驱动右侧嵌套绑定（`SelectedTarget.IsEnabled` / `SelectedTarget.FollowStateText`）；别名编辑在切换行 / 收起 / 关窗前由窗口级 `PreviewMouseLeftButtonDown` / `PreviewKeyDown` / `OnClosing` 提交。
+
+## 10. 列表虚拟化与按需缩略图（P3）
+
+- **虚拟化**：目标列表是 `ItemsControl` + 自定义 `ControlTemplate`（`ScrollViewer` 用 `DarkScrollViewer` 模板 + `CanContentScroll=True`，内容为 `ItemsPresenter`），`ItemsPanel=VirtualizingStackPanel`、`VirtualizingPanel.IsVirtualizing=True`、`VirtualizationMode=Recycling`、`ScrollUnit=Pixel`。不能把 `ItemsControl` 放进外部 `ScrollViewer`（视口高度变无限 → 虚拟化静默失效，只物化可视行 + 缓存区）；行模板不持有实例状态，容器回收安全。
+- **按需缩略图**：`MainViewModel._uiActive` 由 `MainWindow` 在 `IsVisibleChanged/StateChanged` 同步（`SetUiActive`，可见且非最小化才为 true）。静默启动 `/startup`、收托盘、最小化时不抓快照；重新可见时只为 `HasShot=false` 的卡片补抓（已有图不重复抓）。手动「刷新」不受限。
+- **抓图尺寸 = 显示尺寸**：`SnapshotRequest(64×36)`，与行内缩略图框一致，不再先抓 100×48 再缩放显示。
+- **PublishReadyToRun**：维持不启用（实测无启动收益、体积 +244 KB，见 `PERFORMANCE.md` §7）。
+- 死代码清理：`TargetViewModel.SetShot(DrawingBitmap)` / `ShotVisible` / `AliasVisible` / `SetRefreshing` / `SetAnimationsEnabled`，`MainViewModel.StatusText` / `StatusColor` / `BadgeText` 与动画开关。
