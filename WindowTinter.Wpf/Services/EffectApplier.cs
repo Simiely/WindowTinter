@@ -13,6 +13,7 @@ namespace WindowTinter
         public static void Apply(TargetEntry entry, bool visible,
             bool globallyEnabled, bool backdropEnabled, int dimPercent)
         {
+            Win32Diag.Inc(ref Win32Diag.Apply);
             try { ApplyCore(entry, visible, globallyEnabled, backdropEnabled, dimPercent); }
             catch (Exception ex) { Diag.Log("ApplyEntryEffect", ex); }
         }
@@ -53,6 +54,7 @@ namespace WindowTinter
             {
                 if (targetAlpha < 255 && entry.OriginallyLayered == null)
                 {
+                    Win32Diag.Inc(ref Win32Diag.ExStyle);
                     long ex = Native.GetWindowLongPtr(h, Native.GWL_EXSTYLE).ToInt64();
                     entry.OriginallyLayered = (ex & Native.WS_EX_LAYERED) != 0;
                 }
@@ -62,6 +64,7 @@ namespace WindowTinter
             // cloak 时目标不在当前桌面/已挂起：隐藏底板，否则会留下黑块（DWM 不会发事件）
             if (backdropEnabled && !entry.Tracker.IsTargetCloaked)
             {
+                Win32Diag.Inc(ref Win32Diag.VRect);
                 var visibleRect = Native.GetVisibleWindowRect(h);
                 entry.Plate.AlignBehind(h, visibleRect);
             }
@@ -74,10 +77,12 @@ namespace WindowTinter
             if (hwnd == IntPtr.Zero || !Native.IsWindow(hwnd)) return;
             try
             {
+                Win32Diag.Inc(ref Win32Diag.ExStyle);
                 int ex = (int)Native.GetWindowLongPtr(hwnd, Native.GWL_EXSTYLE);
                 bool isTop = (ex & Native.WS_EX_TOPMOST) != 0;
                 if (isTop == topmost) return;
 
+                Win32Diag.Inc(ref Win32Diag.SwpTarget);
                 if (!Native.SetWindowPos(hwnd, topmost ? Native.HWND_TOPMOST : Native.HWND_NOTOPMOST,
                     0, 0, 0, 0,
                     Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE))
@@ -94,6 +99,7 @@ namespace WindowTinter
             if (hwnd == IntPtr.Zero || !Native.IsWindow(hwnd)) return;
             try
             {
+                Win32Diag.Inc(ref Win32Diag.SwpTarget);
                 Native.SetWindowPos(hwnd, Native.HWND_TOP, 0, 0, 0, 0,
                     Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE);
             }
@@ -106,6 +112,7 @@ namespace WindowTinter
             if (hwnd == IntPtr.Zero || !Native.IsWindow(hwnd)) return;
             try
             {
+                Win32Diag.Inc(ref Win32Diag.ExStyle);
                 int ex = (int)Native.GetWindowLongPtr(hwnd, Native.GWL_EXSTYLE);
                 bool hasLayered = (ex & Native.WS_EX_LAYERED) != 0;
 
@@ -120,6 +127,7 @@ namespace WindowTinter
                     }
                     else if (hasLayered)
                     {
+                        Win32Diag.Inc(ref Win32Diag.Lwa);
                         if (!Native.SetLayeredWindowAttributes(hwnd, 0, 255, Native.LWA_ALPHA))
                             Diag.Log($"SetLayeredWindowAttributes(255) failed for 0x{hwnd:X}");
                         Native.InvalidateRect(hwnd, IntPtr.Zero, true);
@@ -130,6 +138,7 @@ namespace WindowTinter
                     if (!hasLayered &&
                         Native.SetWindowLongPtr(hwnd, Native.GWL_EXSTYLE, (IntPtr)(ex | Native.WS_EX_LAYERED)) == IntPtr.Zero)
                         Diag.Log($"SetWindowLongPtr(set LAYERED) failed for 0x{hwnd:X}");
+                    Win32Diag.Inc(ref Win32Diag.Lwa);
                     if (!Native.SetLayeredWindowAttributes(hwnd, 0, alpha, Native.LWA_ALPHA))
                         Diag.Log($"SetLayeredWindowAttributes({alpha}) failed for 0x{hwnd:X}");
                     Native.InvalidateRect(hwnd, IntPtr.Zero, true);

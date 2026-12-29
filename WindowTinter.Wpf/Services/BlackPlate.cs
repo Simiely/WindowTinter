@@ -111,6 +111,7 @@ namespace WindowTinter
                 || x != _lastX || y != _lastY || w != _lastW || h != _lastH;
 
             // 关键：用目标句柄作为 hWndInsertAfter，使底板在 Z 序中紧挨目标之下。
+            Win32Diag.Inc(ref Win32Diag.SwpPlate);
             if (!Native.SetWindowPos(_hwnd, targetHandle,
                 x, y, w, h,
                 Native.SWP_NOACTIVATE | Native.SWP_SHOWWINDOW))
@@ -135,6 +136,7 @@ namespace WindowTinter
             if (_hwnd == IntPtr.Zero || !_isShown) return;
             try
             {
+                Win32Diag.Inc(ref Win32Diag.SwpPlate);
                 bool ok = Native.SetWindowPos(_hwnd, IntPtr.Zero, 0, 0, 0, 0,
                     Native.SWP_HIDEWINDOW | Native.SWP_NOZORDER | Native.SWP_NOACTIVATE);
                 if (!ok)
@@ -162,6 +164,7 @@ namespace WindowTinter
 
             if (hrgn != IntPtr.Zero)
             {
+                Win32Diag.Inc(ref Win32Diag.Rgn);
                 if (Native.SetWindowRgn(_hwnd, hrgn, true) == 0)
                 {
                     // 失败时区域仍归调用方，不删就泄漏；不写缓存，下次几何变化再重试
@@ -187,16 +190,19 @@ namespace WindowTinter
             }
 
             IntPtr hdcScreen = Native.GetDC(IntPtr.Zero);
+            Win32Diag.Inc(ref Win32Diag.Gdi);
             if (hdcScreen == IntPtr.Zero) return;
 
             IntPtr hdcMem = Native.CreateCompatibleDC(hdcScreen);
-            if (hdcMem == IntPtr.Zero) { Native.ReleaseDC(IntPtr.Zero, hdcScreen); return; }
+            Win32Diag.Inc(ref Win32Diag.Gdi);
+            if (hdcMem == IntPtr.Zero) { Win32Diag.Inc(ref Win32Diag.Gdi); Native.ReleaseDC(IntPtr.Zero, hdcScreen); return; }
 
             if (_hBmp == IntPtr.Zero)
                 _hBmp = _cachedBmp.GetHbitmap();
             IntPtr hOld = IntPtr.Zero;
             try
             {
+                Win32Diag.Inc(ref Win32Diag.Gdi);
                 hOld = Native.SelectObject(hdcMem, _hBmp);
 
                 var ptDst = new Point(x, y);
@@ -210,6 +216,7 @@ namespace WindowTinter
                     AlphaFormat = 0            // 全局不透明（圆角由 SetWindowRgn 裁剪）
                 };
 
+                Win32Diag.Inc(ref Win32Diag.Ulw);
                 if (!Native.UpdateLayeredWindow(_hwnd, hdcScreen,
                     ref ptDst, ref sz, hdcMem, ref ptSrc,
                     0, ref blend, Native.ULW_ALPHA))
@@ -219,8 +226,10 @@ namespace WindowTinter
             }
             finally
             {
-                if (hOld != IntPtr.Zero) Native.SelectObject(hdcMem, hOld);
+                if (hOld != IntPtr.Zero) { Win32Diag.Inc(ref Win32Diag.Gdi); Native.SelectObject(hdcMem, hOld); }
+                Win32Diag.Inc(ref Win32Diag.Gdi);
                 Native.DeleteDC(hdcMem);
+                Win32Diag.Inc(ref Win32Diag.Gdi);
                 Native.ReleaseDC(IntPtr.Zero, hdcScreen);
             }
         }

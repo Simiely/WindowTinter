@@ -106,6 +106,7 @@ namespace WindowTinter.ViewModels
                 // 扫描要枚举全桌面顶层窗口，常驻运行时不值得每 3 秒全量跑。
                 _autoBindTicks++;
                 if (_autoBindTicks > 10 && _autoBindTicks % 5 != 0) return;
+                Win32Diag.Inc(ref Win32Diag.AutoBindScan);
 
                 bool anyBound = false;
                 foreach (var t in _settings.Targets)

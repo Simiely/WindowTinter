@@ -39,21 +39,34 @@ namespace WindowTinter
 
         private void Refresh()
         {
+            Win32Diag.Inc(ref Win32Diag.Full);
             if (TargetHandle == IntPtr.Zero || !Native.IsWindow(TargetHandle))
             {
-                if (_hasLast) { _hasLast = false; IsTargetCloaked = false; OnUpdate?.Invoke(default, false); }
+                Win32Diag.Inc(ref Win32Diag.IsWindow);
+                if (_hasLast) { _hasLast = false; IsTargetCloaked = false; Win32Diag.Inc(ref Win32Diag.Updates); OnUpdate?.Invoke(default, false); }
                 return;
             }
+            Win32Diag.Inc(ref Win32Diag.IsWindow);
 
             // cloak（切虚拟桌面/UWP 挂起）不产生 WinEvent，与最小化共用这一次 500ms 轮询
             IsTargetCloaked = Native.IsCloaked(TargetHandle);
-            bool visible = Native.IsWindowVisible(TargetHandle) && !Native.IsIconic(TargetHandle);
-            if (!Native.GetWindowRect(TargetHandle, out Native.RECT r))
+            Win32Diag.Inc(ref Win32Diag.Cloak);
+            bool visible = Native.IsWindowVisible(TargetHandle);
+            Win32Diag.Inc(ref Win32Diag.Vis);
+            if (visible)
+            {
+                visible = !Native.IsIconic(TargetHandle);
+                Win32Diag.Inc(ref Win32Diag.Iconic);
+            }
+            bool gotRect = Native.GetWindowRect(TargetHandle, out Native.RECT r);
+            Win32Diag.Inc(ref Win32Diag.Rect);
+            if (!gotRect)
                 return; // 窗口已销毁，跳过
 
             // 原型 B：不再用 changed 守卫短路——每次轮询都发 OnUpdate，
             // 由 ApplyEntryEffect / AlignBehind 内部做 alpha / 几何 / Z 序的差异与校验。
             (_lastRect, _lastVisible, _hasLast) = (r, visible, true);
+            Win32Diag.Inc(ref Win32Diag.Updates);
             OnUpdate?.Invoke(r, visible);
         }
 
@@ -61,7 +74,9 @@ namespace WindowTinter
         public void RefreshForeground()
         {
             if (TargetHandle == IntPtr.Zero || !Native.IsWindow(TargetHandle)) return;
+            Win32Diag.Inc(ref Win32Diag.IsWindow);
             if (!_hasLast) { Refresh(); return; }
+            Win32Diag.Inc(ref Win32Diag.Updates);
             OnUpdate?.Invoke(_lastRect, _lastVisible);
         }
 

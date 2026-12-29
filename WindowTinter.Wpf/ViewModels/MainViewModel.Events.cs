@@ -147,6 +147,7 @@ namespace WindowTinter.ViewModels
 
         private void FlushTargetRefreshes()
         {
+            Win32Diag.Inc(ref Win32Diag.Flush);
             _refreshTimer?.Stop();
             _refreshFlushQueued = false;
             if (_pendingRefresh.Count == 0) { _pendingShot.Clear(); return; }

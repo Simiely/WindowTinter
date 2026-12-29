@@ -95,11 +95,13 @@ namespace WindowTinter
         private long _lastBeatMs;
         private long _sampleStartMs;
         private TimeSpan _sampleStartCpu;
+        private long _lastWin32DumpMs;
 
         private void StartWatchdog()
         {
             _lastBeatMs = Environment.TickCount64;
             _sampleStartMs = _lastBeatMs;
+            _lastWin32DumpMs = _lastBeatMs;
             _sampleStartCpu = Process.GetCurrentProcess().TotalProcessorTime;
 
             // Background 优先级：UI 线程忙时心跳会被推迟，推迟量就是卡顿量（不额外占用前台时间片）
@@ -117,6 +119,13 @@ namespace WindowTinter
             long lag = now - _lastBeatMs - 1000;
             _lastBeatMs = now;
             if (lag >= 1000) Diag.Log($"ui-stall {lag} ms");
+
+            // 每 60 秒一行 Win32 调用累计值（只观测；相邻行求差即调用速率）
+            if (now - _lastWin32DumpMs >= 60_000)
+            {
+                _lastWin32DumpMs = now;
+                Diag.Log(Win32Diag.Snapshot());
+            }
 
             long window = now - _sampleStartMs;
             if (window < 600_000) return; // 每 10 分钟一行资源曲线

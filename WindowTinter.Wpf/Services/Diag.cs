@@ -85,4 +85,27 @@ namespace WindowTinter
             catch { /* 轮转失败就继续追加 */ }
         }
     }
+
+    /// <summary>
+    /// Win32 调用计数（只观测，不改任何执行路径）：用来量化热路径每轮打了多少次系统调用。
+    /// 只在热路径（TargetTracker / EffectApplier / BlackPlate / WinEvent 合并）计数；
+    /// App.Beat 每分钟把累计值写成一行 win32: 日志，相邻两行求差 ÷ 间隔 = 调用速率。
+    /// </summary>
+    internal static class Win32Diag
+    {
+        public static long Apply, Ticks, Full, Fast, Hidden, Updates, Flush, AutoBindScan;
+
+        public static long IsWindow, Cloak, Vis, Iconic, Rect, VRect, ExStyle;
+        public static long GetWindow;               // Z 序校验
+        public static long SwpPlate, SwpTarget;     // SetWindowPos：底板 / 目标窗口
+        public static long Lwa, Ulw, Rgn;           // SetLayeredWindowAttributes / UpdateLayeredWindow / SetWindowRgn
+        public static long Gdi;                     // GetDC/CreateCompatibleDC/SelectObject/DeleteDC/ReleaseDC
+
+        public static void Inc(ref long counter) => System.Threading.Interlocked.Increment(ref counter);
+
+        public static string Snapshot() =>
+            $"win32: apply={Apply} ticks={Ticks} full={Full} fast={Fast} hidden={Hidden} upd={Updates} flush={Flush} autobind={AutoBindScan} " +
+            $"iswin={IsWindow} cloak={Cloak} vis={Vis} iconic={Iconic} rect={Rect} vrect={VRect} exstyle={ExStyle} getwin={GetWindow} " +
+            $"swp_plate={SwpPlate} swp_target={SwpTarget} lwa={Lwa} ulw={Ulw} rgn={Rgn} gdi={Gdi}";
+    }
 }
