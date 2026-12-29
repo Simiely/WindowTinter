@@ -27,7 +27,7 @@
 |---|---|
 | `Services/` | Win32 封装与领域服务：`Native`、`BlackPlate`、`TargetTracker`、`SnapshotService`、`Settings`、`Elevation`、`TrayService`、`WindowTheme`；`Services/Update/` 是在线更新（清单解析 / 下载校验 / 替换脚本） |
 | `ViewModels/` | `MainViewModel`（领域逻辑主体，更新流程在 `MainViewModel.Updates.cs`）、`TargetViewModel`（单卡状态）、`ObservableObject` |
-| `Views/` | `MainWindow`、`WindowPickerWindow`、`SettingsDialog`、`RenameDialog`、`AboutDialog`、`UpdateDialog`、`CardsPanel` |
+| `Views/` | `MainWindow`（一屏两区：左目标行列表 + 右属性/设置面板）、`WindowPickerWindow`、`UpdateDialog` |
 
 依赖只有两个：`Hardcodet.NotifyIcon.Wpf 2.0.1`（托盘）、`System.Drawing.Common 6.0.0`（快照位图）。
 **没有** DI 容器、MVVM 框架、日志框架——不要为了"规范"引入它们（理由见 [docs/DECISIONS.md](docs/DECISIONS.md)）。

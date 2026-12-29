@@ -6,7 +6,7 @@ namespace WindowTinter
 {
     /// <summary>
     /// 窗口标题栏深色化（immersive dark mode，消除默认白条，与主界面深色背景协调）。
-    /// 适用所有带标题栏的窗口：MainWindow / AboutDialog / RenameDialog。
+    /// 适用带系统标题栏的窗口（WindowPickerWindow / UpdateDialog 等）。
     /// </summary>
     internal static class WindowTheme
     {

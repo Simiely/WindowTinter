@@ -3,6 +3,18 @@
 > 按版本从新到旧。开发入口见 [DEVELOPMENT.md](DEVELOPMENT.md)；更早的问题记录见 [docs/history/](docs/history/README.md)。
 > 版本号说明：WPF 重写阶段内部曾以「v11」指代；自 7.2.0 起统一使用 csproj 里的语义化版本。
 
+## 未发布（agent 优化：UI 一屏两区收口 · P2 底座 3）
+
+> 构建 0 警告；单测 65 例通过（原 66 例中 2 例调参/越界用例合并为 1 例「旧配置字段被忽略且不误标迁移」守门用例）。按用户指示，小体量 UI 改动不跑长时间测试：1 轮 16 项行为走查 + 1 次界面交互冒烟。
+
+### UI 一屏两区收口
+- **窗口 6→3**：`SettingsDialog`、`AboutDialog` 并入主窗口右侧常驻面板；`RenameDialog` 改为右侧内联别名输入（Enter/失焦提交，留空恢复默认名）；保留 `MainWindow`、`WindowPickerWindow`、`UpdateDialog`。删除 `CardsPanel`（改为单列行列表）
+- **左目标行列表 + 右属性面板**：行 = 缩略图 / 名称 / 状态点 / 副行 / 徽标（整行是 `Button`，Enter/Space 与鼠标同路径）；右侧 = 目标属性（别名、压暗、圆角、单卡启停、恢复全局、删除）+ 全局默认（压暗、圆角、全部恢复跟随全局）+ 系统（黑色底板、开机自启、最小化到托盘）+ 关于（配置文件夹、检查更新、GitHub、恢复默认）。去掉每卡内联滑块、折叠 chevron、单卡按钮、双列布局与全局折叠面板
+- **调参残留移出用户面**：删除 `Ctrl+Alt` 圆角快捷键、底栏读数与 `Settings` 的 `CornerOuter/Frame/Clip/Inset`、`CornerTuned`、`DebugCorner`；圆角固定为 `WindowGeometry` 常量 23/14/13/0；旧配置里的这些字段（含 `CardsPerRow`、`GlobalPanelExpanded`）读取时安全忽略
+- **零死样式**：`Theme.Controls.xaml` 删除 `BtnIcon`、`BtnIconAccent`、`CheckBox` 3 个样式；`Theme.Primitives.xaml` 清理 17 个无引用画刷（57→40 key）；`SearchBox`/`ValBox`/`ValText`/`RowButton`/`TargetRowTemplate` 从 MainWindow 迁入 `Theme.Controls.xaml`；`MainWindow.xaml` 834 行（非空 788）→ 380 行（非空 361）
+- **参数 / 文案单一定义**：窗口圆角唯一来源 `WindowGeometry`（XAML `x:Static` + 代码共用）；版本号统一 `MainViewModel.AppVersion`（读程序集）
+- **行为保持**：P1 差异应用 / 共享驱动源 / 底板 Z 序 / 自动重绑链路零改动；16 项 Win32 行为走查全过；界面交互冒烟（选中行 → 右侧属性、别名内联改名落盘、单卡滑块自定义 → 恢复全局、单卡启停）通过
+
 ## v7.5.5 — 2026-12-14
 
 ### 版本发布（用于在线更新端到端验证）

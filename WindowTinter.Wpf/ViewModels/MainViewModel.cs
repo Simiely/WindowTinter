@@ -45,6 +45,11 @@ namespace WindowTinter.ViewModels
                 _selectedTarget = value;
                 foreach (var vm in _vmByInfo.Values) vm.RefreshCardVisuals();
                 RaiseSliderProperties();
+                OnPropertyChanged(nameof(SelectedTarget));
+                OnPropertyChanged(nameof(SelectionVisibility));
+                OnPropertyChanged(nameof(NoSelectionVisibility));
+                OnPropertyChanged(nameof(RestoreGlobalVisible));
+                OnPropertyChanged(nameof(SelectedAlias));
             }
         }
 

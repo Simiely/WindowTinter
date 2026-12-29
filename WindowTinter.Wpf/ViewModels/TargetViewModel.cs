@@ -28,11 +28,6 @@ namespace WindowTinter.ViewModels
             _owner = owner;
             Info = info;
             SelectCommand = new RelayCommand(() => _owner.SelectTarget(this));
-            ExpandCommand = new RelayCommand(() => _owner.ExpandTarget(this));
-            CaretCommand = new RelayCommand(() => _owner.ToggleExpandedFromCaret(this));
-            RenameCommand = new RelayCommand(() => _owner.RenameTarget(this));
-            RemoveCommand = new RelayCommand(() => _owner.RemoveTarget(this));
-            RefreshShotCommand = new RelayCommand(() => _owner.RefreshTargetSnapshot(Info));
         }
 
         // ── 状态派生（XAML 据 StateTone 选色）──
@@ -203,12 +198,7 @@ namespace WindowTinter.ViewModels
             RefreshCardVisuals();
         }
 
-        // ── 卡片命令 ──
+        // ── 行选择命令（点击 / 键盘 Enter/Space 选中该行，右侧属性面板随之切换）──
         public RelayCommand SelectCommand { get; }
-        public RelayCommand ExpandCommand { get; }
-        public RelayCommand CaretCommand { get; }
-        public RelayCommand RenameCommand { get; }
-        public RelayCommand RemoveCommand { get; }
-        public RelayCommand RefreshShotCommand { get; }
     }
 }

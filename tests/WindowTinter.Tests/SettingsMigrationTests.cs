@@ -11,7 +11,6 @@ namespace WindowTinter.Tests
             var s = Settings.Parse("{ this is not json", out bool needsSave);
             Assert.Equal(50, s.BackgroundAlpha);
             Assert.Equal(14, s.CornerRadius);
-            Assert.Equal(23, s.CornerOuter);
             Assert.Empty(s.Targets);
             Assert.False(needsSave);
 
@@ -75,20 +74,29 @@ namespace WindowTinter.Tests
         }
 
         [Fact]
-        public void Parse_DebugCornerSection_PromotesToFormalFieldsAndClears()
+        public void Parse_LegacyCornerAndLayoutFields_IgnoredButConfigStillLoads()
         {
+            // P2 收口：窗口圆角改为固定常量、双列/折叠面板移除；旧 json 里的调参/布局字段
+            // 必须被安全忽略（不抛异常、不误标 needsSave、不影响其它字段与目标加载）。
             const string json = @"{
-  ""DebugCorner"": { ""OuterRadius"": 30, ""FrameRadius"": 18, ""ClipRadius"": 17, ""BorderInset"": 2 }
+  ""DebugCorner"": { ""OuterRadius"": 30, ""FrameRadius"": 18, ""ClipRadius"": 17, ""BorderInset"": 2 },
+  ""CornerOuter"": 30,
+  ""CornerFrame"": 18,
+  ""CornerClip"": 17,
+  ""CornerInset"": 2,
+  ""CornerTuned"": true,
+  ""CardsPerRow"": 2,
+  ""GlobalPanelExpanded"": true,
+  ""BackgroundAlpha"": 40,
+  ""Targets"": [ { ""ProcessName"": ""Weixin"", ""WindowTitle"": ""微信"" } ]
 }";
 
             var s = Settings.Parse(json, out bool needsSave);
 
-            Assert.Equal(30, s.CornerOuter);
-            Assert.Equal(18, s.CornerFrame);
-            Assert.Equal(17, s.CornerClip);
-            Assert.Equal(2, s.CornerInset);
-            Assert.Null(s.DebugCorner);
-            Assert.True(needsSave);
+            Assert.Equal(40, s.BackgroundAlpha);
+            var t = Assert.Single(s.Targets);
+            Assert.Equal("Weixin", t.ProcessName);
+            Assert.False(needsSave);
         }
 
         [Fact]
@@ -109,24 +117,5 @@ namespace WindowTinter.Tests
             Assert.True(needsSave);
         }
 
-        [Fact]
-        public void Parse_OutOfRangeValues_AreClamped()
-        {
-            const string json = @"{
-  ""CornerOuter"": 99,
-  ""CornerFrame"": -3,
-  ""CornerClip"": 40,
-  ""CornerInset"": 9,
-  ""CardsPerRow"": 5
-}";
-
-            var s = Settings.Parse(json, out _);
-
-            Assert.Equal(32, s.CornerOuter);
-            Assert.Equal(0, s.CornerFrame);
-            Assert.Equal(32, s.CornerClip);
-            Assert.Equal(6, s.CornerInset);
-            Assert.Equal(1, s.CardsPerRow);
-        }
     }
 }

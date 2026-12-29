@@ -48,35 +48,6 @@ namespace WindowTinter.ViewModels
             }
         }
 
-        /// <summary>每行卡片数（1 / 2）。切换即时生效并持久化；双列时选中的卡片自动占满整行。</summary>
-        public int CardsPerRow
-        {
-            get => _settings.CardsPerRow;
-            set
-            {
-                int v = value >= 2 ? 2 : 1;
-                if (_settings.CardsPerRow == v) return;
-                _settings.CardsPerRow = v;
-                _settings.Save();
-                OnPropertyChanged(nameof(CardsPerRow));
-                OnPropertyChanged(nameof(IsOnePerRow));
-                OnPropertyChanged(nameof(IsTwoPerRow));
-            }
-        }
-
-        public bool IsOnePerRow
-        {
-            get => CardsPerRow == 1;
-            // 点击已选中的分段时会把 IsChecked 置 false：回推一次让绑定重新读源值，避免「看起来取消了」
-            set { if (value) CardsPerRow = 1; else OnPropertyChanged(nameof(IsOnePerRow)); }
-        }
-
-        public bool IsTwoPerRow
-        {
-            get => CardsPerRow == 2;
-            set { if (value) CardsPerRow = 2; else OnPropertyChanged(nameof(IsTwoPerRow)); }
-        }
-
         public bool BackdropBlackPlate
         {
             get => _settings.BackdropBlackPlate;

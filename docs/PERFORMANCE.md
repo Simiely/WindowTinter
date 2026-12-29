@@ -182,3 +182,24 @@ $c1 = $p.TotalProcessorTime.TotalMilliseconds
 - 行为走查 16 项全过：Z 序紧邻（含前台切换）、alpha=127、隐藏/显示、最小化/还原、移动跟随（plate 与 DWM 扩展框架边界逐像素一致）、目标销毁板消失、目标重启 22 秒内自动重绑。
 - 单测 56 → 66（`TargetStateTests` 10 例）；Release 0 警告。
 - 未测：虚拟桌面 cloak 实机切换、高 DPI、24h soak（本 VM 无多桌面交互条件）。
+
+## 9. P2 底座 3：UI 一屏两区收口（结构指标与短验证）
+
+> 用户指示：小体量 UI 改动不跑长时间测试。本节只记录结构性指标与短验证，不做 CPU/内存长时 A/B（P1 的性能结论仍然有效，P2 未改效果/渲染/定时链路）。
+
+| 指标 | 收口前（HEAD 110b8a2） | 收口后 | 说明 |
+|---|---|---|---|
+| `Window` 类窗口 | 6 | 3 | 删除 `SettingsDialog`、`AboutDialog`、`RenameDialog`（+`CardsPanel`），保留 `MainWindow`/`WindowPickerWindow`/`UpdateDialog` |
+| `MainWindow.xaml` 行数 | 834（非空 788） | 380（非空 361） | 行模板/控件样式移入 `Theme.Controls.xaml`，只保留两区布局 |
+| 未引用 `x:Key`（死样式/画刷） | 14（样式 1 + 画刷 13） | 0 / 0 | 删 `BtnIcon`、`BtnIconAccent`、`CheckBox`；画刷 57→40 key（删 17 个，含删窗后失效的 4 个） |
+| `Theme.Controls.xaml` 样式 / ControlTemplate | 27 / 44 | 35 / 42 | 迁入 `SearchBox`/`ValBox`/`ValText`/`RowButton` + 行模板；`TargetRowTemplate` 的旧内联 caret 模板删除 |
+| `Settings` 序列化属性 | 25 | 17 | 移除 `CardsPerRow`、`GlobalPanelExpanded`、`CornerOuter/Frame/Clip/Inset`、`CornerTuned`、`DebugCorner`；旧 json 字段忽略，`SettingsMigrationTests` 守门 |
+| 视图文件 | 9 个（含 xaml/cs） | 删 7 个文件 | SettingsDialog/RenameDialog/AboutDialog 各 2 + CardsPanel.cs |
+
+短验证（Release，`dotnet 10.0.405`）：
+
+- 构建：`dotnet build WindowTinter.Wpf -c Release` 0 警告 0 错误。
+- 单测：65 通过（0 失败，2s）。
+- 行为回归：`wt_p1.py behavior` 16/16 通过（Z 序紧邻、alpha=127、隐藏/显示、最小化/还原、移动跟随 1px 对齐、前台切换、目标销毁、22s 自动重绑）。
+- 界面交互冒烟（真机发布 exe，1920×1080@96DPI）：选中第一行 → 右侧显示别名/压暗 50%/圆角 14/单卡启用开/跟随全局文案；内联改名 `TestAlias` → `settings.json` 写盘且行副行同步；拖单卡压暗到 96% → `IsCustomized=true`、行徽标「已自定义」、出现「恢复全局/全部恢复跟随全局」；点恢复全局 → `IsCustomized=false`；点单卡开关关/开 → `Enabled=false/true`，行灰罩 +「已停用」徽标 + 底栏「1 / 2 目标生效 · 1 已停用」。
+- 落盘字段实测：`settings.json` 仅 17 个字段（无 `Corner*`/`CardsPerRow`/`GlobalPanelExpanded`/`DebugCorner`）。

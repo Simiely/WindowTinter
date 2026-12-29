@@ -120,6 +120,7 @@ namespace WindowTinter.Views
 
         private void OnClosing(object sender, CancelEventArgs e)
         {
+            CommitAliasEdit();
             if (!_vm.ReallyQuit && _vm.MinimizeToTray)
             {
                 // 最小化到托盘：只存盘，效果继续运行

@@ -1,6 +1,7 @@
 using System;
 using System.Runtime.InteropServices;
 using System.Windows;
+using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Interop;
@@ -10,35 +11,34 @@ using WindowTinter.ViewModels;
 
 namespace WindowTinter.Views
 {
+    /// <summary>主窗口圆角四参数（逐像素定稿；唯一来源，XAML 通过 x:Static 引用）。</summary>
+    public static class WindowGeometry
+    {
+        public const int OuterRadius = 23;   // 窗口外轮廓（HRGN / WindowChrome）
+        public const int FrameRadius = 14;   // 根 Border 描边弧
+        public const int ClipRadius = 13;    // 根内容裁切
+        public const int ClipInset = 0;      // 裁切矩形相对窗口边缘的内缩
+        public static CornerRadius OuterCorner => new CornerRadius(OuterRadius);
+        public static CornerRadius FrameCorner => new CornerRadius(FrameRadius);
+    }
+
     /// <summary>
-    /// 主窗口：DataContext = MainViewModel。
-    /// 关闭拦截：勾选"最小化到托盘"时隐藏驻留（效果继续）；真实退出（🚪/托盘退出）才释放全部。
+    /// 主窗口：一屏两区（左目标行列表 + 右属性/设置面板）。DataContext = MainViewModel。
+    /// 关闭拦截：勾选"最小化到托盘"时隐藏驻留（效果继续）；真实退出（托盘退出）才释放全部。
     /// </summary>
     public partial class MainWindow : Window
     {
         private readonly MainViewModel _vm;
         private TrayService _tray;
 
-        // ── 圆角参数（定稿 23/14/13/0；快捷键可再微调，±1px）──
-        private int _cornerOuter = 23;   // 窗口外轮廓（HRGN / WindowChrome）
-        private int _cornerFrame = 14;   // 根 Border 描边弧（与外轮廓分开，才能对齐角上的差）
-        private int _cornerClip = 13;    // 根内容裁切
-        private int _cornerInset;        // 裁切矩形相对窗口边缘的内缩
-        private bool _cornerDebugVisible;
-
         public MainWindow(bool startHidden = false)
         {
             InitializeComponent();
 
-            // 版本展示统一从程序集读取（csproj 是唯一来源，禁止在 XAML/代码里硬编码版本号）
-            var ver = typeof(MainWindow).Assembly.GetName().Version;
-            string verText = ver != null ? $"v{ver.Major}.{ver.Minor}.{ver.Build}" : "";
-            VersionText.Text = verText;
-            Title = string.IsNullOrEmpty(verText) ? "暗幕" : $"暗幕 {verText}";
-
             _vm = new MainViewModel(startHidden);
             DataContext = _vm;
-            LoadCornerDebugSettings();
+            // 版本展示统一从程序集读取（csproj 是唯一来源，禁止硬编码版本号）
+            Title = string.IsNullOrEmpty(_vm.AppVersion) ? "暗幕" : $"暗幕 {_vm.AppVersion}";
             Closing += OnClosing;
             // 收托盘 / 最小化时关闭 spinner 等循环动画（WPF 不会因不可见自动停）
             IsVisibleChanged += (_, _) => SyncAnimations();
@@ -53,32 +53,12 @@ namespace WindowTinter.Views
                 AdaptEmptyHeight();
             };
             _vm.Targets.CollectionChanged += (_, _) => AdaptEmptyHeight();
-            // 标题栏深色（immersive dark mode），与背景 #1E2024 协调，消除默认白条
+            // 标题栏深色（immersive dark mode），与背景 #1E1E1E 协调
             WindowTheme.EnableDarkTitleBar(this);
-            // 主窗圆角唯一来源：根 Border 14px；内容按内圆角裁切，最大化时窗口为直角则同步取消
+            // 主窗圆角：根 Border 描弧；内容按内圆角裁切，最大化时窗口为直角则同步取消
             RootContent.SizeChanged += (_, _) => UpdateFrameClip();
             StateChanged += (_, _) => UpdateFrameClip();
             DpiChanged += (_, _) => UpdateFrameClip();
-            Loaded += (_, _) => { ApplyCornerDebug(); UpdateCornerDebugReadout(); };
-        }
-
-        /// <summary>读入正式圆角参数（无该字段 → 仍是初始化器里的 23/14/13/0）。</summary>
-        private void LoadCornerDebugSettings()
-        {
-            var s = _vm.GetSettings();
-            _cornerOuter = Math.Clamp(s.CornerOuter, 0, 32);
-            _cornerFrame = Math.Clamp(s.CornerFrame, 0, 32);
-            _cornerClip = Math.Clamp(s.CornerClip, 0, 32);
-            _cornerInset = Math.Clamp(s.CornerInset, 0, 6);
-            _cornerDebugVisible = s.CornerTuned;
-        }
-
-        /// <summary>把调试值同步到 WindowChrome 与根 Border/裁切，并重画窗口区域。</summary>
-        private void ApplyCornerDebug()
-        {
-            var chrome = WindowChrome.GetWindowChrome(this);
-            if (chrome != null) chrome.CornerRadius = new CornerRadius(_cornerOuter);
-            UpdateFrameClip();
         }
 
         /// <summary>
@@ -94,18 +74,18 @@ namespace WindowTinter.Views
         {
             if (RootFrame == null || RootContent == null) return;
             bool maximized = WindowState == WindowState.Maximized;
-            RootFrame.CornerRadius = new CornerRadius(maximized ? 0 : _cornerFrame);
+            RootFrame.CornerRadius = new CornerRadius(maximized ? 0 : WindowGeometry.FrameRadius);
 
             double w = RootContent.ActualWidth, h = RootContent.ActualHeight;
-            double inset = maximized ? 0 : _cornerInset;
+            double inset = maximized ? 0 : WindowGeometry.ClipInset;
 
             bool same = Math.Abs(w - _lastClipW) < 0.5 && Math.Abs(h - _lastClipH) < 0.5
-                && inset == _lastClipInset && _cornerClip == _lastClipRadius
+                && inset == _lastClipInset && WindowGeometry.ClipRadius == _lastClipRadius
                 && maximized == _lastClipMaximized;
             if (!same)
             {
                 _lastClipW = w; _lastClipH = h; _lastClipInset = inset;
-                _lastClipRadius = _cornerClip; _lastClipMaximized = maximized;
+                _lastClipRadius = WindowGeometry.ClipRadius; _lastClipMaximized = maximized;
 
                 if (maximized || w <= 0 || h <= 0 || w - inset * 2 <= 0 || h - inset * 2 <= 0)
                 {
@@ -114,7 +94,8 @@ namespace WindowTinter.Views
                 else
                 {
                     RootContent.Clip = new RectangleGeometry(
-                        new Rect(inset, inset, w - inset * 2, h - inset * 2), _cornerClip, _cornerClip);
+                        new Rect(inset, inset, w - inset * 2, h - inset * 2),
+                        WindowGeometry.ClipRadius, WindowGeometry.ClipRadius);
                 }
             }
 
@@ -122,9 +103,8 @@ namespace WindowTinter.Views
         }
 
         /// <summary>
-        /// 直接 SetWindowRgn 重画外轮廓，让调参即时生效。
-        /// WindowChrome 的 CornerRadius 运行时改动只触发重绘：_SetRoundingRegion 在窗口状态未变时
-        /// 直接 return，不会重建 HRGN，所以这里按 WindowChromeWorker 的同一算法自己重建。
+        /// 直接 SetWindowRgn 重画外轮廓：WindowChrome 的 CornerRadius 运行时改动只触发重绘，
+        /// 其 _SetRoundingRegion 在窗口状态未变时直接 return，不会重建 HRGN，所以按同一算法自己重建。
         /// 最大化仍交给 WindowChrome 的直角区域，避免在满屏窗口里挖圆角。
         /// </summary>
         private void ApplyOuterRegion(bool maximized)
@@ -136,7 +116,7 @@ namespace WindowTinter.Views
             var dpi = VisualTreeHelper.GetDpi(this);
             int pw = (int)Math.Ceiling(ActualWidth * dpi.DpiScaleX);
             int ph = (int)Math.Ceiling(ActualHeight * dpi.DpiScaleY);
-            int r = (int)Math.Ceiling(_cornerOuter * dpi.DpiScaleX);
+            int r = (int)Math.Ceiling(WindowGeometry.OuterRadius * dpi.DpiScaleX);
             // 与 WindowChromeWorker 一致：右下各补 1px，半径按设备像素取整
             IntPtr rgn = Native.CreateRoundRectRgn(0, 0, pw + 1, ph + 1, r, r);
             if (rgn == IntPtr.Zero) return;
@@ -144,108 +124,33 @@ namespace WindowTinter.Views
                 Native.DeleteObject(rgn);   // 失败时区域仍归我们；成功由系统接管
         }
 
-        /// <summary>Ctrl+Alt+↑/↓ 外轮廓、←/→ 裁切；再加 Shift+↑/↓ 调内缩。命中返回 true。</summary>
-        private bool HandleCornerDebugKeys(KeyEventArgs e)
+        /// <summary>
+        /// 点击任意其它控件前（切行 / 滑块 / 按钮）先提交别名输入框里尚未失焦提交的文本，
+        /// 避免「改完别名直接点另一行」时编辑丢失。
+        /// </summary>
+        private void OnWindowPreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
         {
-            var mods = Keyboard.Modifiers;
-            const ModifierKeys need = ModifierKeys.Control | ModifierKeys.Alt;
-            if ((mods & need) != need) return false;
+            if (AliasBox != null && AliasBox.IsKeyboardFocused) CommitAliasEdit();
+        }
 
-            int step;
-            switch (e.Key)
-            {
-                case Key.Up: step = 1; break;
-                case Key.Down: step = -1; break;
-                case Key.Left: step = -1; break;
-                case Key.Right: step = 1; break;
-                default: return false;
-            }
-
-            if ((mods & ModifierKeys.Shift) != 0)
-            {
-                // Shift：↑↓ 调内缩，←→ 调根 Border 描边弧
-                if (e.Key == Key.Up || e.Key == Key.Down)
-                    _cornerInset = Math.Clamp(_cornerInset + step, 0, 6);
-                else
-                    _cornerFrame = Math.Clamp(_cornerFrame + step, 0, 32);
-            }
-            else if (e.Key == Key.Up || e.Key == Key.Down)
-            {
-                _cornerOuter = Math.Clamp(_cornerOuter + step, 0, 32);
-            }
-            else
-            {
-                _cornerClip = Math.Clamp(_cornerClip + step, 0, 32);
-            }
-
-            _cornerDebugVisible = true;
-            PersistCornerDebug();
-            ApplyCornerDebug();
-            UpdateCornerDebugReadout();
+        /// <summary>别名输入 Enter 提交（LostFocus 由绑定自身处理）。</summary>
+        private void OnAliasKeyDown(object sender, KeyEventArgs e)
+        {
+            if (e.Key != Key.Enter) return;
+            CommitAliasEdit();
+            Keyboard.ClearFocus();
             e.Handled = true;
-            return true;
         }
 
-        /// <summary>调过的值写入正式圆角字段；下次启动沿用，底栏读数同时出现。</summary>
-        private void PersistCornerDebug()
+        /// <summary>把右侧别名输入框里尚未失焦提交的文本落盘（切换行 / 收起 / 关闭窗口前调用）。</summary>
+        private void CommitAliasEdit()
         {
-            var s = _vm.GetSettings();
-            s.CornerOuter = _cornerOuter;
-            s.CornerFrame = _cornerFrame;
-            s.CornerClip = _cornerClip;
-            s.CornerInset = _cornerInset;
-            s.CornerTuned = true;
-            s.Save();
+            AliasBox?.GetBindingExpression(TextBox.TextProperty)?.UpdateSource();
         }
 
-        private void UpdateCornerDebugReadout()
-        {
-            if (CornerDebugText == null) return;
-            // “外 14”是 DIP 设定值，“/18px”是实际下发给 HRGN 的设备像素半径（取整后）
-            int device = (int)Math.Ceiling(_cornerOuter * VisualTreeHelper.GetDpi(this).DpiScaleX);
-            CornerDebugText.Text = $"外 {_cornerOuter}/{device}px · 框 {_cornerFrame} · 裁 {_cornerClip} · 缩 {_cornerInset}";
-            CornerDebugText.Visibility = _cornerDebugVisible ? Visibility.Visible : Visibility.Collapsed;
-        }
-
-        /// <summary>卡片整卡点击选中：非全局时点卡片任意处 = 选中（按钮点击除外）。</summary>
-        private void Card_PreviewMouseLeftButtonUp(object sender, MouseButtonEventArgs e)
-        {
-            // 命中测试的最内层元素通常是按钮里的 Path/Ellipse，不是 ButtonBase 本身：
-            // 沿可视树向上找，只要落在按钮内就不触发卡片的选中/展开（例如单卡开关）。
-            if (FindAncestor<ButtonBase>(e.OriginalSource as DependencyObject) != null) return;
-            if (sender is FrameworkElement fe && fe.DataContext is TargetViewModel vm)
-                vm.SelectCommand.Execute(null);
-        }
-
-        private static T FindAncestor<T>(DependencyObject d) where T : DependencyObject
-        {
-            while (d != null && !(d is T))
-                d = System.Windows.Media.VisualTreeHelper.GetParent(d);
-            return d as T;
-        }
-
-        /// <summary>卡片键盘可达：Tab 聚焦后 Enter / Space 展开（已展开则保持展开）。</summary>
-        private void Card_KeyDown(object sender, KeyEventArgs e)
-        {
-            if (e.Key != Key.Enter && e.Key != Key.Space) return;
-            if (sender is FrameworkElement fe && fe.DataContext is TargetViewModel vm)
-            {
-                vm.ExpandCommand.Execute(null);
-                e.Handled = true;
-            }
-        }
-
-        /// <summary>chevron 单独点击：只折叠/展开这张卡，不把目标带到前台、不滚动列表。</summary>
-        private void Card_Caret_Click(object sender, RoutedEventArgs e)
-        {
-            if (sender is FrameworkElement fe && fe.DataContext is TargetViewModel vm)
-                vm.CaretCommand.Execute(null);
-        }
-
-        /// <summary>Esc 收起当前展开卡片；滑块拖动中先释放捕获结束拖动（本次不收起）。</summary>
+        /// <summary>Esc 取消选中（收起右侧属性）；滑块拖动中先释放捕获结束拖动（本次不取消选中）。</summary>
         private void OnWindowPreviewKeyDown(object sender, KeyEventArgs e)
         {
-            if (HandleCornerDebugKeys(e)) return;
             if (e.Key != Key.Escape) return;
             if (Mouse.Captured is Thumb)
             {
@@ -254,6 +159,7 @@ namespace WindowTinter.Views
                 return;
             }
             if (_vm.SelectedTarget == null) return;
+            CommitAliasEdit();
             _vm.CollapseTarget();
             e.Handled = true;
         }
@@ -313,7 +219,7 @@ namespace WindowTinter.Views
             }
             else if (_autoShrunk && Height <= 560.5)
             {
-                Height = _heightBeforeEmpty > 0 ? _heightBeforeEmpty : 720;
+                Height = _heightBeforeEmpty > 0 ? _heightBeforeEmpty : 700;
                 _autoShrunk = false;
             }
         }

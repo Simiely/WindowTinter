@@ -22,45 +22,35 @@ namespace WindowTinter.ViewModels
         // 命令（操作栏 / 卡头）
         // ════════════════════════════════════════════════════════════════
 
-        public RelayCommand RefreshSnapshotsCommand { get; private set; }  // 卡头 ⟳
-        public RelayCommand AddWindowCommand { get; private set; }         // + 添加窗口（D 阶段：WindowPickerWindow）
-        public RelayCommand SaveCommand { get; private set; }              // 💾 保存配置
-        public RelayCommand ExitCommand { get; private set; }              // 🚪 退出
-        public RelayCommand OpenConfigFolderCommand { get; private set; }  // 📂 配置文件夹
-        public RelayCommand AboutCommand { get; private set; }             // ℹ 关于
-        public RelayCommand OpenSettingsCommand { get; private set; }      // 设置面板
-        public RelayCommand RestoreGlobalCommand { get; private set; }     // 卡片「恢复全局」
-        public RelayCommand ResetAllToGlobalCommand { get; private set; }  // 全局面板「全部恢复跟随全局」
-        public RelayCommand ResetDefaultsCommand { get; private set; }     // 设置「恢复默认」
-        public RelayCommand CheckUpdatesCommand { get; private set; }      // 检查更新（托盘 / 关于页）
+        public RelayCommand RefreshSnapshotsCommand { get; private set; }  // 工具栏刷新快照
+        public RelayCommand AddWindowCommand { get; private set; }         // 拾取目标窗口
+        public RelayCommand OpenConfigFolderCommand { get; private set; }  // 配置文件夹
+        public RelayCommand OpenProjectPageCommand { get; private set; }   // GitHub 项目页
+        public RelayCommand OpenSettingsCommand { get; private set; }      // 托盘「设置」：显示主窗口（设置区在右侧面板）
+        public RelayCommand RestoreGlobalCommand { get; private set; }     // 选中目标「恢复全局」
+        public RelayCommand ResetAllToGlobalCommand { get; private set; }  // 「全部恢复跟随全局」
+        public RelayCommand ResetDefaultsCommand { get; private set; }     // 全局参数「恢复默认」
+        public RelayCommand RemoveSelectedCommand { get; private set; }    // 删除选中目标
+        public RelayCommand CheckUpdatesCommand { get; private set; }      // 检查更新（托盘 / 面板）
 
         private void BuildCommands()
         {
             RefreshSnapshotsCommand = new RelayCommand(RefreshAllSnapshots);
             AddWindowCommand = new RelayCommand(PickWindow);
-            SaveCommand = new RelayCommand(() => _settings.Save());
-            ExitCommand = new RelayCommand(ExitApplication);
             OpenConfigFolderCommand = new RelayCommand(OpenConfigFolder);
-            AboutCommand = new RelayCommand(ShowAbout);
+            OpenProjectPageCommand = new RelayCommand(OpenProjectPage);
             OpenSettingsCommand = new RelayCommand(ShowSettings);
             RestoreGlobalCommand = new RelayCommand(RestoreGlobalForSelected);
             ResetAllToGlobalCommand = new RelayCommand(ResetAllToGlobal);
             ResetDefaultsCommand = new RelayCommand(ResetGlobalDefaults);
+            RemoveSelectedCommand = new RelayCommand(() => RemoveTarget(SelectedTarget));
             CheckUpdatesCommand = new RelayCommand(CheckForUpdatesInteractive);
         }
 
+        /// <summary>托盘「设置」：设置区常驻主窗口右侧，这里只负责把主窗口显示并激活。</summary>
         private void ShowSettings()
         {
-            var owner = Application.Current.MainWindow;
-            // 托盘菜单唤起时主窗口可能已隐藏——先显示，避免模态面板无可见宿主
-            if (owner != null && !owner.IsVisible)
-            {
-                owner.ShowInTaskbar = true;
-                owner.Show();
-                owner.WindowState = WindowState.Normal;
-            }
-            var dlg = new SettingsDialog { Owner = owner, DataContext = this };
-            dlg.ShowDialog();
+            if (Application.Current.MainWindow is WindowTinter.Views.MainWindow mw) mw.ShowFromSecondInstance();
         }
 
         /// <summary>真实退出标记：MainWindow.Closing 据此走"释放+退出"而非"最小化到托盘"。</summary>
@@ -113,12 +103,10 @@ namespace WindowTinter.ViewModels
             System.Diagnostics.Process.Start("explorer.exe", dir);
         }
 
-        private void ShowAbout()
+        private void OpenProjectPage()
         {
-            var dlg = new AboutDialog { Owner = Application.Current.MainWindow };
-            dlg.ShowDialog();
-            // 关于页的「检查更新」在对话框关闭后再进更新流程，避免模态嵌套
-            if (dlg.CheckUpdatesRequested) CheckForUpdatesInteractive();
+            try { Process.Start(new ProcessStartInfo("https://github.com/Simiely/WindowTinter") { UseShellExecute = true }); }
+            catch { }
         }
     }
 }

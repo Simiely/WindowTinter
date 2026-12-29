@@ -9,7 +9,8 @@
 | 桌面（图标层）压暗 | 拾取器显式排除 `Progman` / `WorkerW`；没有其它压暗桌面的入口 | `Views/WindowPickerWindow.xaml.cs` 的目标过滤 |
 | 任务栏压暗 | 拾取器排除 `Shell_TrayWnd` / `Shell_SecondaryTrayWnd` | 同上 |
 | 全局热键 | 没有 `RegisterHotKey`；快捷键只在主窗口有焦点时生效 | `Views/MainWindow.xaml.cs` 的 `PreviewKeyDown` |
-| 圆角快捷键同步到卡片/对话框 | 快捷键只改主窗轮廓（`Corner*`）；卡片、空态、关于/设置对话框固定 `CornerRadius=23` | XAML 中硬编码 23 |
+| 窗口外形圆角调节 | 主窗四参数固定为 `WindowGeometry` 常量 23 / 14 / 13 / 0，不提供快捷键或配置项 | `Views/MainWindow.xaml.cs` |
+| 双列布局 | 单列行列表 + 右侧属性面板；旧配置 `CardsPerRow` 被忽略 | `Themes/Theme.Controls.xaml` 的 `TargetRowTemplate` |
 | 安装器 / 增量更新 / 签名校验 | 在线更新只做**整包替换**（下载 zip → 校验 → 重启换 exe）；没有安装器、增量 diff 与代码签名校验 | `Services/Update/`、`Views/UpdateDialog.xaml` |
 | 逐像素压暗（借用目标的分层表面做 ULW AlphaBlend） | 不做。目标窗口的 `WS_EX_LAYERED` 表面在被压暗进程之外，跨进程无法接管其位图；`UpdateLayeredWindow` 只用于自绘黑底板。压暗始终是「整窗 alpha + 底板压黑」 | `Services/EffectApplier.cs`、`Services/BlackPlate.cs` |
 
@@ -22,7 +23,7 @@
 - **目标自身是分层窗口**：程序会记录并还原其原始 alpha，不会强行移除 `WS_EX_LAYERED`；但目标若自行改写 alpha，效果可能被覆盖。
 - **自绘 / 硬件合成窗口**：部分应用不响应 `SetLayeredWindowAttributes`，压暗无效（未逐一验证）。
 - **Win10 无窗口圆角**：Win10 的窗口本身是直角，底板圆角会露出四角底色，建议把「圆角半径」设为 0。
-- **受保护进程 / UWP**：快照 `PrintWindow` 可能失败，卡片显示占位；压暗是否生效未验证。
+- **受保护进程 / UWP**：快照 `PrintWindow` 可能失败，目标行显示占位；压暗是否生效未验证。
 - **最小化动画期间**：靠 250ms 抑制窗口 + 500ms 轮询兜底，极端情况下仍可能有一帧闪烁（未做逐帧验证）。
 
 ## 3. 尚未验证（明确标注）

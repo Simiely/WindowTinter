@@ -9,7 +9,7 @@
 | `WindowTinter.Wpf/WindowTinter.Wpf.csproj` | **当前应用**。`net10.0-windows`、`WinExe`、`AssemblyName=WindowTinter`、`x64`、`Version=7.3.2`、`PublishSingleFile=true` |
 | `WindowTinter.Wpf/Services/*` | Win32 封装与领域服务：`Native`、`BlackPlate`、`TargetTracker`、`SnapshotService`、`Settings`、`Elevation`、`TrayService`、`WindowTheme` |
 | `WindowTinter.Wpf/ViewModels/*` | `MainViewModel`（领域逻辑主体）、`TargetViewModel`（单卡 UI 状态）、`ObservableObject` |
-| `WindowTinter.Wpf/Views/*` | `MainWindow`、`WindowPickerWindow`、`SettingsDialog`、`RenameDialog`、`AboutDialog`、`CardsPanel` |
+| `WindowTinter.Wpf/Views/*` | `MainWindow`（一屏两区：左目标行列表 + 右属性/设置面板）、`WindowPickerWindow`、`UpdateDialog` |
 | 根目录 `WindowTinter.csproj` + `MainForm*.cs` 等 | WinForms 历史源码，仅归档，**不要构建**（会产出另一个同名程序） |
 
 依赖：`Hardcodet.NotifyIcon.Wpf 2.0.1`（托盘）、`System.Drawing.Common 6.0.0`（快照位图）。无 DI 容器、无 MVVM 框架、无日志框架。
@@ -18,7 +18,7 @@
 
 - `App.OnStartup`：先 `Native.EnableDarkMenus()`（决定 Win32 原生菜单是否跟随系统深色），再创建命名 Mutex `WindowTinter.Wpf` 做单实例。第二个实例通过命名事件 `WindowTinter.Wpf.ShowWindow` 请求已有实例显示主窗口后 `Shutdown()`（带 `/startup` 的重复启动则静默退出）。
 - 参数 `/startup`（兼容 `/silent`、`/minimized`、`/background`、`/tray`）：创建主窗口与托盘但从不 `Show()`，压暗效果由 `MainViewModel` 自行绑定生效；托盘构建因此提前到 `MainWindow` 构造函数，不再依赖 `Loaded`。
-- `MainViewModel` 构造：加载配置 → `ApplyStartWithWindows()` → 先建卡片 VM（占位）→ 按配置批量 `BindTarget` → 启动 3 秒自动重绑定时器 → 启动 200ms 保存防抖 → 安装 WinEvent 钩子 → `SyncUI()`。
+- `MainViewModel` 构造：加载配置 → `ApplyStartWithWindows()` → 先建目标 VM（占位）→ 按配置批量 `BindTarget` → 启动 3 秒自动重绑定时器 → 启动 200ms 保存防抖 → 安装 WinEvent 钩子 → `SyncUI()`。
 - `WindowTinter` 的关闭语义：`Closing` 事件里若「最小化到托盘」开启则取消关闭并隐藏（效果继续）；真实退出（托盘退出 / 关闭该选项）才释放所有目标并保存窗口状态。
 - 窗口状态（位置/尺寸/最大化）在 `SourceInitialized` 恢复，并在真实退出时保存；空列表自动收缩到 560 高，且收缩后的高度不写入配置。
 
@@ -59,16 +59,17 @@ EffectApplier.ApplyCore → 计算 TargetState（唯一期望状态）
 
 ## 5. 主窗口圆角
 
-四参数（正式字段，默认 `23 / 14 / 13 / 0`）：
+四参数固定为常量（`Views/MainWindow.xaml.cs` 的 `WindowGeometry`，XAML 通过 `x:Static` 引用，代码用同一常量，唯一定义）：
 
-| 参数 | 作用 | 落点 |
-|---|---|---|
-| `CornerOuter = 23` | 窗口外轮廓 | `WindowChrome.CornerRadius` + 直接 `SetWindowRgn`（HRGN） |
-| `CornerFrame = 14` | 根 Border 的描边弧 | `RootFrame.CornerRadius` |
-| `CornerClip = 13` | 内容裁切 | `RootContent.Clip = RectangleGeometry(...)` |
-| `CornerInset = 0` | 裁切矩形相对窗口边缘内缩 | 同上 |
+| 常量 | 值 | 作用 | 落点 |
+|---|---|---|---|
+| `WindowGeometry.OuterRadius` | 23 | 窗口外轮廓 | `WindowChrome.CornerRadius` + 直接 `SetWindowRgn`（HRGN） |
+| `WindowGeometry.FrameRadius` | 14 | 根 Border 的描边弧 | `RootFrame.CornerRadius` |
+| `WindowGeometry.ClipRadius` | 13 | 内容裁切 | `RootContent.Clip = RectangleGeometry(...)` |
+| `WindowGeometry.ClipInset` | 0 | 裁切矩形相对窗口边缘内缩 | 同上 |
 
-- `WindowChrome` 参数：`CaptionHeight=48`、`ResizeBorderThickness=6`、`GlassFrameThickness=0`、`UseAeroCaptionButtons=False`、`CornerRadius` 由 `ApplyCornerDebug()` 在启动时写入。
+- 不再提供快捷键调参、底栏读数与对应配置字段（P2 收口）；旧配置里的 `CornerOuter/Frame/Clip/Inset`、`CornerTuned`、`DebugCorner` 被反序列化器忽略，不影响其它字段。
+- `WindowChrome` 参数：`CaptionHeight=48`、`ResizeBorderThickness=6`、`GlassFrameThickness=0`、`UseAeroCaptionButtons=False`、`CornerRadius` 直接绑定 `WindowGeometry.OuterCorner`。
 - **为什么自己调 `SetWindowRgn`**：WPF 的 `WindowChromeWorker._SetRoundingRegion` 在窗口状态未变时直接 return，运行时改 `CornerRadius` 只触发重绘、不重建 HRGN。`ApplyOuterRegion()` 用 `CreateRoundRectRgn(0, 0, ceil(W*scale)+1, ceil(H*scale)+1, ceil(R*scale), ceil(R*scale))` 后 `SetWindowRgn`，成功后 HRGN 归系统所有（失败才 `DeleteObject`）。
 - **最大化**：`RootFrame.CornerRadius = 0`、`RootContent.Clip = null`、跳过圆角区域（交给 WindowChrome 的矩形区域）；`WM_GETMINMAXINFO` 钩子把最大化矩形钳制到显示器工作区，Win10 下不压任务栏。
 - **DPI**：半径以设备像素 `ceil(R * DpiScaleX)` 下发；`DpiChanged` 与 `SizeChanged` 都重算裁切。125%/150% 下的实际观感未实测（见 `LIMITATIONS.md`）。
@@ -78,7 +79,7 @@ EffectApplier.ApplyCore → 计算 TargetState（唯一期望状态）
 **无 Win32 副作用（可在任意线程/单测中调用）**：
 
 - `TargetInfo.Equals / GetHashCode / ToString`：身份判定（进程 + 标题，类名仅双方非空时参与）。
-- `Settings.Load` 中的格式迁移：0~255 alpha → 0~100、单窗口字段 → 列表、`GlobalTransparency` / `GlobalCornerRadius` 开关语义、`.exe` 后缀剥离、`DebugCorner` → `Corner*` 升级、越界 clamp。`LegacyUnifiedFlag` 是纯 JSON 读取。
+- `Settings.Load` 中的格式迁移：0~255 alpha → 0~100、单窗口字段 → 列表、`GlobalTransparency` / `GlobalCornerRadius` 开关语义、`.exe` 后缀剥离、重复条目去重。旧调参 / 布局字段（`DebugCorner`、`Corner*`、`CornerTuned`、`CardsPerRow`、`GlobalPanelExpanded`）由 `System.Text.Json` 忽略，属兼容输入。`LegacyUnifiedFlag` 是纯 JSON 读取。
 - 效果差异计算：`EffectiveAlpha` / `EffectiveCorner`（读配置算值）、`targetAlpha = (100 - bgPct) * 255 / 100`。
 - 圆角几何：DIP → 设备像素的 `Math.Ceiling` 换算、裁切矩形计算。
 
@@ -98,5 +99,12 @@ EffectApplier.ApplyCore → 计算 TargetState（唯一期望状态）
 
 - 文件：`Path.GetDirectoryName(Environment.ProcessPath)` + `WindowTinter.settings.json`（exe 同目录）。
 - 写入：序列化到 `.tmp` 再 `File.Move(overwrite)`，避免半截文件；失败静默（调试输出）。
-- 时机：设置面板/卡片参数改动即时或 200ms 防抖保存；窗口状态在真实退出保存；圆角快捷键按下即保存。
-- 字段：`Targets`、`BackgroundAlpha`、`CornerRadius`（**全局默认圆角**，与窗口 UI 圆角无关）、`Enabled`、`StartWithWindows`、`MinimizeToTray`、`BackdropBlackPlate`、`WindowLeft/Top/Width/Height`、`WindowMaximized`、`CardsPerRow`、`GlobalPanelExpanded`、`CornerOuter/Frame/Clip/Inset`、`CornerTuned`；迁移专用的 `DebugCorner`、`TargetProcessName/Title` 默认不写出。
+- 时机：右侧面板参数改动即时或 200ms 防抖保存（别名 Enter / 失焦即存）；窗口状态在真实退出保存。
+- 字段：`Targets`、`BackgroundAlpha`、`CornerRadius`（**全局默认圆角**，与窗口 UI 外形圆角无关）、`Enabled`、`StartWithWindows`、`MinimizeToTray`、`BackdropBlackPlate`、`CheckUpdatesOnStartup`、`LastUpdateCheckUtc`、`SkippedVersion`、`WindowLeft/Top/Width/Height`、`WindowMaximized`；迁移专用的 `TargetProcessName/Title` 仅读不写。旧字段 `CardsPerRow`、`GlobalPanelExpanded`、`Corner*`、`CornerTuned`、`DebugCorner` 不再写出且读时忽略。
+
+## 9. 一屏两区 UI 结构（P2 底座 3）
+
+- 窗口只剩 3 个：`MainWindow`（主窗口）+ `WindowPickerWindow`（全屏拾取层）+ `UpdateDialog`（更新流程）。原 `SettingsDialog` / `AboutDialog` / `RenameDialog` 已收口进主窗口右侧面板，`CardsPanel` 随单列行列表删除。
+- `MainWindow.xaml` 只做布局：左侧目标行列表（筛选 / 搜索 / 刷新 / 行模板 / 空态 / 底栏），右侧 288px 常驻属性面板（目标属性：别名就地编辑、压暗、圆角、单卡启停、恢复全局、删除；全局默认；系统开关；关于 / 配置文件夹 / 检查更新 / GitHub / 恢复默认）。
+- 目标行模板 `TargetRowTemplate` 与 `RowButton`、`SearchBox`、`ValBox`、`ValText` 统一放 `Themes/Theme.Controls.xaml`；行本质是 `Button`（`Command=SelectCommand`），键盘 Enter/Space 与鼠标点击同路径，MainWindow 代码隐藏不再持有行点击处理器。
+- 选中目标的状态变化通过 `SelectedTarget` 变更通知驱动右侧嵌套绑定（`SelectedTarget.IsEnabled` / `SelectedTarget.FollowStateText`）；别名编辑在切换行 / 收起 / 关窗前由窗口级 `PreviewMouseLeftButtonDown` / `PreviewKeyDown` / `OnClosing` 提交。

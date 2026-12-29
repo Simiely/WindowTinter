@@ -37,22 +37,30 @@ namespace WindowTinter.ViewModels
             if (entry != null) EffectApplier.BringTargetToTop(entry.Tracker.TargetHandle);
         }
 
-        /// <summary>展开卡片（键盘 Enter/Space）：已展开时保持展开，不切换成收起。</summary>
-        public void ExpandTarget(TargetViewModel vm)
+        /// <summary>
+        /// 右侧属性面板的别名输入（就地编辑，替代原 RenameDialog）：
+        /// 失焦 / Enter 提交，空输入 = 清除别名恢复默认显示名。
+        /// </summary>
+        public string SelectedAlias
         {
-            if (vm == null || ReferenceEquals(SelectedTarget, vm)) return;
-            SelectTarget(vm);
+            get => SelectedTarget?.Info.Alias ?? "";
+            set => RenameSelected(value);
         }
 
-        /// <summary>
-        /// chevron 单独点击：只折叠/展开这张卡。
-        /// 不把目标窗口带到前台、不刷新列表视图，因此不会改变列表滚动位置；同一时刻仍只有一张卡展开。
-        /// </summary>
-        public void ToggleExpandedFromCaret(TargetViewModel vm)
+        private void RenameSelected(string alias)
         {
+            var vm = SelectedTarget;
             if (vm == null) return;
-            if (ReferenceEquals(SelectedTarget, vm)) CollapseTarget();
-            else SelectedTarget = vm;   // setter 已负责逐卡刷新 IsSelected 与滑块可用性
+            string a = (alias ?? "").Trim();
+            if (string.Equals(vm.Info.Alias ?? "", a, StringComparison.Ordinal))
+            {
+                OnPropertyChanged(nameof(SelectedAlias));   // 归一化显示（去首尾空白）
+                return;
+            }
+            vm.Info.Alias = a;
+            _settings.Save();
+            SyncUI();
+            OnPropertyChanged(nameof(SelectedAlias));
         }
 
         /// <summary>收起当前展开卡片：纯视图状态，不改目标绑定/滑块值/停用态，也不写 settings.json。</summary>
@@ -85,16 +93,6 @@ namespace WindowTinter.ViewModels
                 var entry = FindEntry(vm.Info);
                 if (entry != null) ApplyMaskNow(entry);
             }
-            SyncUI();
-        }
-
-        /// <summary>重命名（✎）：弹 RenameDialog，空输入 = 清除别名（原样搬 WinForms Actions.RenameTarget）。</summary>
-        public void RenameTarget(TargetViewModel vm)
-        {
-            var dlg = new RenameDialog(vm.Info.Alias) { Owner = Application.Current.MainWindow };
-            if (dlg.ShowDialog() != true) return;
-            vm.Info.Alias = dlg.RenameText.Trim();
-            _settings.Save();
             SyncUI();
         }
 

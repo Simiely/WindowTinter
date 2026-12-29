@@ -186,18 +186,19 @@ namespace WindowTinter.ViewModels
         public bool HasCustomized => CustomizedCount > 0;
         public string GlobalDefaultsText => $"全局默认：暗度 {_settings.BackgroundAlpha}% · 圆角 {_settings.CornerRadius}px";
 
-        /// <summary>折叠状态持久化到 settings.json；折叠时内容区 Visibility=Collapsed，不占高度。</summary>
-        public bool GlobalPanelExpanded
+        // ── 右侧属性面板（一屏两区）：选中态可见性 / 恢复全局入口 / 版本号 ──
+        public string AppVersion
         {
-            get => _settings.GlobalPanelExpanded;
-            set
+            get
             {
-                if (_settings.GlobalPanelExpanded == value) return;
-                _settings.GlobalPanelExpanded = value;
-                OnPropertyChanged(nameof(GlobalPanelExpanded));
-                _settings.Save();
+                var ver = typeof(MainViewModel).Assembly.GetName().Version;
+                return ver != null ? $"v{ver.Major}.{ver.Minor}.{ver.Build}" : "";
             }
         }
+
+        public Visibility SelectionVisibility => SelectedTarget == null ? Visibility.Collapsed : Visibility.Visible;
+        public Visibility NoSelectionVisibility => SelectedTarget == null ? Visibility.Visible : Visibility.Collapsed;
+        public Visibility RestoreGlobalVisible => SelectedTarget?.Info.IsCustomized == true ? Visibility.Visible : Visibility.Collapsed;
 
         /// <summary>目标当前生效的暗度：已自定义取卡片自己的值，否则跟随全局默认值。</summary>
         public int EffectiveAlpha(TargetInfo info)
@@ -224,6 +225,7 @@ namespace WindowTinter.ViewModels
             OnPropertyChanged(nameof(HasCustomized));
             OnPropertyChanged(nameof(CustomSummaryText));
             OnPropertyChanged(nameof(GlobalDefaultsText));
+            OnPropertyChanged(nameof(RestoreGlobalVisible));
         }
 
         // ── 状态文案（对齐 UI_REDESIGN：无 ● 前缀、无 — 破折号，状态由左侧/右侧圆点表达）──

@@ -32,10 +32,10 @@
    - 单窗口字段 → 目标列表
    - 旧 `GlobalTransparency` / `GlobalCornerRadius` 开关 → 「已自定义」标记
    - `ProcessName` 的 `.exe` 后缀剥离
-   - 旧调参版 `DebugCorner` → 正式 `Corner*` 字段，并清除该段
+   - 旧调参 / 旧布局字段（`DebugCorner`、`Corner*`、`CornerTuned`、`CardsPerRow`、`GlobalPanelExpanded`）安全忽略，不影响其它配置
 4. 首次启动后建议看一眼目标列表是否完整；迁移失败时文件解析异常会退回默认配置（不覆盖原文件，除非后续保存）。
 
-**降级**：旧版本只写自己认识的字段，新字段（如 `Corner*`）会丢失；降级前先备份 `WindowTinter.settings.json`。
+**降级**：旧版本只写自己认识的字段，新字段（如 `SkippedVersion`、`LastUpdateCheckUtc`）会丢失；降级前先备份 `WindowTinter.settings.json`。
 
 ## 4. 开机自启
 

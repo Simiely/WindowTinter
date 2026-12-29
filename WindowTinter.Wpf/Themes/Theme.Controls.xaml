@@ -255,69 +255,7 @@
         </Setter>
     </Style>
 
-    <!-- 仅图标按钮 32×32（刷新 / 拾取 / 设置）-->
-    <Style x:Key="BtnIcon" TargetType="Button">
-        <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRingInner}"/>
-        <Setter Property="Width" Value="32"/>
-        <Setter Property="Height" Value="32"/>
-        <Setter Property="Background" Value="Transparent"/>
-        <Setter Property="Foreground" Value="{StaticResource Text2}"/>
-        <Setter Property="Cursor" Value="Hand"/>
-        <Setter Property="Template">
-            <Setter.Value>
-                <ControlTemplate TargetType="Button">
-                    <Grid>
-                        <Border x:Name="bd" Background="{TemplateBinding Background}" CornerRadius="8">
-                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"
-                                              TextElement.Foreground="{TemplateBinding Foreground}"/>
-                        </Border>
-                    </Grid>
-                    <ControlTemplate.Triggers>
-                        <Trigger Property="IsMouseOver" Value="True">
-                            <Setter TargetName="bd" Property="Background" Value="{StaticResource HoverFill}"/>
-                            <Setter Property="Foreground" Value="{StaticResource Text1}"/>
-                        </Trigger>
-                        <Trigger Property="IsPressed" Value="True">
-                            <Setter TargetName="bd" Property="Background" Value="{StaticResource PressFillDark}"/>
-                        </Trigger>
-                        <Trigger Property="IsEnabled" Value="False">
-                            <Setter TargetName="bd" Property="Opacity" Value="0.4"/>
-                        </Trigger>
-                    </ControlTemplate.Triggers>
-                </ControlTemplate>
-            </Setter.Value>
-        </Setter>
-    </Style>
-
-    <Style x:Key="BtnIconAccent" TargetType="Button" BasedOn="{StaticResource BtnIcon}">
-        <Setter Property="Background" Value="{StaticResource Accent}"/>
-        <Setter Property="Foreground" Value="#FFFFFF"/>
-        <Setter Property="Template">
-            <Setter.Value>
-                <ControlTemplate TargetType="Button">
-                    <Grid>
-                        <Border x:Name="bd" Background="{TemplateBinding Background}" CornerRadius="8">
-                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"
-                                              TextElement.Foreground="{TemplateBinding Foreground}"/>
-                        </Border>
-                    </Grid>
-                    <ControlTemplate.Triggers>
-                        <Trigger Property="IsMouseOver" Value="True">
-                            <Setter TargetName="bd" Property="Background" Value="{StaticResource AccentHover}"/>
-                        </Trigger>
-                        <Trigger Property="IsPressed" Value="True">
-                            <Setter TargetName="bd" Property="Background" Value="{StaticResource AccentPress}"/>
-                        </Trigger>
-                        <Trigger Property="IsEnabled" Value="False">
-                            <Setter TargetName="bd" Property="Opacity" Value="0.4"/>
-                        </Trigger>
-                    </ControlTemplate.Triggers>
-                </ControlTemplate>
-            </Setter.Value>
-        </Setter>
-    </Style>
-
-    <!-- 文本链接按钮（恢复全局 / 重命名 / 删除）-->
+    <!-- 文本链接按钮（恢复全局 / 删除 / 配置文件夹 / 检查更新 / GitHub）-->
     <Style x:Key="LinkButton" TargetType="Button">
         <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRingInner}"/>
         <Setter Property="Background" Value="Transparent"/>
@@ -455,39 +393,6 @@
                         </Trigger>
                         <Trigger Property="IsEnabled" Value="False">
                             <Setter Property="Opacity" Value="0.35"/>
-                        </Trigger>
-                    </ControlTemplate.Triggers>
-                </ControlTemplate>
-            </Setter.Value>
-        </Setter>
-    </Style>
-
-    <Style TargetType="CheckBox">
-        <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRingInnerSquare}"/>
-        <Setter Property="Foreground" Value="{StaticResource Text1}"/>
-        <Setter Property="FontFamily" Value="Microsoft YaHei UI"/>
-        <Setter Property="FontSize" Value="11.5"/>
-        <Setter Property="Cursor" Value="Hand"/>
-        <Setter Property="VerticalContentAlignment" Value="Center"/>
-        <Setter Property="Template">
-            <Setter.Value>
-                <ControlTemplate TargetType="CheckBox">
-                    <StackPanel Orientation="Horizontal">
-                        <Border x:Name="box" Width="16" Height="16" CornerRadius="4" Background="#2A2D33"
-                                BorderBrush="{StaticResource LineStrong}" BorderThickness="1" VerticalAlignment="Center">
-                            <TextBlock x:Name="tick" Text="✓" FontSize="10" Foreground="White" HorizontalAlignment="Center"
-                                       VerticalAlignment="Center" Visibility="Collapsed"/>
-                        </Border>
-                        <ContentPresenter Margin="8,0,0,0" VerticalAlignment="Center"/>
-                    </StackPanel>
-                    <ControlTemplate.Triggers>
-                        <Trigger Property="IsChecked" Value="True">
-                            <Setter TargetName="box" Property="Background" Value="{StaticResource Accent}"/>
-                            <Setter TargetName="box" Property="BorderBrush" Value="{StaticResource AccentBorder}"/>
-                            <Setter TargetName="tick" Property="Visibility" Value="Visible"/>
-                        </Trigger>
-                        <Trigger Property="IsMouseOver" Value="True">
-                            <Setter TargetName="box" Property="BorderBrush" Value="{StaticResource AccentHover}"/>
                         </Trigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>
@@ -755,5 +660,223 @@
             </Setter.Value>
         </Setter>
     </Style>
+
+    <!-- ════════════════════════════════════════════════════════════════
+         ⑧ 主窗口搜索框 / 属性数值框 / 目标行（一屏两区左侧列表）
+         ════════════════════════════════════════════════════════════════ -->
+    <!-- 搜索框：28 高，内嵌放大镜 + 占位文案（仅在 Text 为空时显示） -->
+    <Style x:Key="SearchBox" TargetType="TextBox" BasedOn="{StaticResource DarkTextBox}">
+        <Setter Property="Width" Value="148"/>
+        <Setter Property="Height" Value="28"/>
+        <Setter Property="Padding" Value="0"/>
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="TextBox">
+                    <Border x:Name="bd" Background="{StaticResource ControlBg}"
+                            BorderBrush="{StaticResource LineSoftHover}" BorderThickness="1" CornerRadius="8">
+                        <Grid Margin="8,0">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="12"/>
+                                <ColumnDefinition Width="5"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <Grid Width="12" Height="12" VerticalAlignment="Center">
+                                <Ellipse Width="8" Height="8" Stroke="{StaticResource Text3}" StrokeThickness="1.3"
+                                         HorizontalAlignment="Left" VerticalAlignment="Top" Margin="1,1,0,0"/>
+                                <Rectangle Width="5" Height="1.3" Fill="{StaticResource Text3}" HorizontalAlignment="Right"
+                                           VerticalAlignment="Bottom" Margin="0,0,1,2" RenderTransformOrigin="0,0.5">
+                                    <Rectangle.RenderTransform><RotateTransform Angle="45"/></Rectangle.RenderTransform>
+                                </Rectangle>
+                            </Grid>
+                            <ScrollViewer x:Name="PART_ContentHost" Grid.Column="2" VerticalAlignment="Center"/>
+                            <TextBlock x:Name="ph" Grid.Column="2" Text="搜索标题或别名" FontSize="10.5"
+                                       Foreground="{StaticResource Text3}" VerticalAlignment="Center"
+                                       IsHitTestVisible="False" Visibility="Collapsed"/>
+                        </Grid>
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <DataTrigger Binding="{Binding Text.Length, RelativeSource={RelativeSource TemplatedParent}}" Value="0">
+                            <Setter TargetName="ph" Property="Visibility" Value="Visible"/>
+                        </DataTrigger>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="bd" Property="BorderBrush" Value="{StaticResource LineStrong}"/>
+                        </Trigger>
+                        <Trigger Property="IsKeyboardFocused" Value="True">
+                            <Setter TargetName="bd" Property="BorderBrush" Value="{StaticResource Accent}"/>
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <!-- 属性面板数值框 -->
+    <Style x:Key="ValBox" TargetType="Border">
+        <Setter Property="Height" Value="22"/>
+        <Setter Property="CornerRadius" Value="5"/>
+        <Setter Property="Background" Value="{StaticResource InsetBg}"/>
+        <Setter Property="BorderBrush" Value="{StaticResource LineSoftHover}"/>
+        <Setter Property="BorderThickness" Value="1"/>
+        <Setter Property="VerticalAlignment" Value="Center"/>
+    </Style>
+    <Style x:Key="ValText" TargetType="TextBlock">
+        <Setter Property="FontSize" Value="10"/>
+        <Setter Property="Foreground" Value="{StaticResource Text2}"/>
+        <Setter Property="HorizontalAlignment" Value="Center"/>
+        <Setter Property="VerticalAlignment" Value="Center"/>
+    </Style>
+
+    <!-- 目标行按钮：整行可点选中（Tab 聚焦 + Enter/Space 同效），悬停/键盘焦点/选中三态 -->
+    <Style x:Key="RowButton" TargetType="Button">
+        <Setter Property="Height" Value="56"/>
+        <Setter Property="Margin" Value="0,0,0,6"/>
+        <Setter Property="Cursor" Value="Hand"/>
+        <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="Button">
+                    <Border x:Name="bd" CornerRadius="10" BorderThickness="1" Background="{StaticResource CardBg}"
+                            BorderBrush="{StaticResource LineSoft}">
+                        <ContentPresenter/>
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="bd" Property="Background" Value="{StaticResource CardHoverBg}"/>
+                            <Setter TargetName="bd" Property="BorderBrush" Value="{StaticResource LineSoftHover}"/>
+                        </Trigger>
+                        <Trigger Property="IsKeyboardFocused" Value="True">
+                            <Setter TargetName="bd" Property="BorderBrush" Value="{StaticResource Accent}"/>
+                        </Trigger>
+                        <DataTrigger Binding="{Binding IsSelected}" Value="True">
+                            <Setter TargetName="bd" Property="Background" Value="{StaticResource CardSelBg}"/>
+                            <Setter TargetName="bd" Property="BorderBrush" Value="{StaticResource Accent}"/>
+                        </DataTrigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <!-- 目标行内容：缩略图（含占位 / 刷新弧 / 停用灰罩）+ 名称与状态点 + 副行 + 徽标 -->
+    <DataTemplate x:Key="TargetRowTemplate">
+        <Button Command="{Binding SelectCommand}" Style="{StaticResource RowButton}">
+            <Grid Margin="10,0">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="64"/>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <Border x:Name="shotBox" Width="64" Height="36" CornerRadius="6" Background="{StaticResource InsetBg}"
+                        BorderBrush="#0FFFFFFF" BorderThickness="1" VerticalAlignment="Center">
+                    <Grid>
+                        <Border CornerRadius="5" ClipToBounds="True">
+                            <Grid>
+                                <Image Source="{Binding ShotImage}" Stretch="Uniform"/>
+                                <Border CornerRadius="5" Background="{StaticResource ShotPlaceholderBg}">
+                                    <Border.Style>
+                                        <Style TargetType="Border">
+                                            <Setter Property="Visibility" Value="Collapsed"/>
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding HasShot}" Value="False">
+                                                    <Setter Property="Visibility" Value="Visible"/>
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </Border.Style>
+                                    <TextBlock Text="{Binding PlaceholderText}" FontSize="8.5" Foreground="{StaticResource Text3}"
+                                               HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                </Border>
+                                <Path x:Name="spinArc" Width="10" Height="10" HorizontalAlignment="Right" VerticalAlignment="Top"
+                                      Margin="0,2,2,0" Data="M5,0.8 A4.2,4.2 0 1 1 1.6,4.8"
+                                      Stroke="{StaticResource Accent}" StrokeThickness="1.4" StrokeStartLineCap="Round">
+                                    <Path.Style>
+                                        <Style TargetType="Path">
+                                            <Setter Property="Visibility" Value="Collapsed"/>
+                                        </Style>
+                                    </Path.Style>
+                                    <Path.RenderTransform><RotateTransform x:Name="spinRotate" Angle="0"/></Path.RenderTransform>
+                                </Path>
+                            </Grid>
+                        </Border>
+                        <Border CornerRadius="5" Background="#5988888F" IsHitTestVisible="False">
+                            <Border.Style>
+                                <Style TargetType="Border">
+                                    <Setter Property="Visibility" Value="Collapsed"/>
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding IsEnabled}" Value="False">
+                                            <Setter Property="Visibility" Value="Visible"/>
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </Border.Style>
+                        </Border>
+                    </Grid>
+                </Border>
+
+                <StackPanel x:Name="textCol" Grid.Column="1" Margin="10,0,8,0" VerticalAlignment="Center">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Text="{Binding WindowName}" FontSize="12.5" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+                        <Ellipse Grid.Column="1" Width="6" Height="6" Margin="8,0,0,0" VerticalAlignment="Center">
+                            <Ellipse.Style>
+                                <Style TargetType="Ellipse">
+                                    <Setter Property="Fill" Value="{StaticResource Off}"/>
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding StateTone}" Value="ok">
+                                            <Setter Property="Fill" Value="{StaticResource Ok}"/>
+                                            <Setter Property="Effect">
+                                                <Setter.Value>
+                                                    <DropShadowEffect Color="#30D158" BlurRadius="7" ShadowDepth="0" Opacity="0.8"/>
+                                                </Setter.Value>
+                                            </Setter>
+                                        </DataTrigger>
+                                        <DataTrigger Binding="{Binding StateTone}" Value="warn">
+                                            <Setter Property="Fill" Value="{StaticResource Warn}"/>
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </Ellipse.Style>
+                        </Ellipse>
+                    </Grid>
+                    <TextBlock Text="{Binding MetaLine}" FontSize="10.5" Foreground="{StaticResource Text3}"
+                               Margin="0,3,0,0" TextTrimming="CharacterEllipsis"/>
+                </StackPanel>
+
+                <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                    <Border Background="{StaticResource AccentSoft}" BorderBrush="#4D0A84FF" BorderThickness="1"
+                            CornerRadius="4" Padding="4,0" VerticalAlignment="Center" Visibility="{Binding CustomizedVisible}">
+                        <TextBlock Text="已自定义" FontSize="9" Foreground="{StaticResource Accent}"/>
+                    </Border>
+                    <Border Background="#26FF9F0A" BorderBrush="#4DFF9F0A" BorderThickness="1" CornerRadius="4"
+                            Padding="4,0" Margin="4,0,0,0" VerticalAlignment="Center" Visibility="{Binding DisabledVisible}">
+                        <TextBlock Text="已停用" FontSize="9" Foreground="{StaticResource Warn}"/>
+                    </Border>
+                </StackPanel>
+            </Grid>
+        </Button>
+        <DataTemplate.Triggers>
+            <DataTrigger Binding="{Binding IsEnabled}" Value="False">
+                <Setter TargetName="shotBox" Property="Opacity" Value="0.6"/>
+                <Setter TargetName="textCol" Property="Opacity" Value="0.5"/>
+            </DataTrigger>
+            <DataTrigger Binding="{Binding IsRefreshing}" Value="True">
+                <Setter TargetName="spinArc" Property="Visibility" Value="Visible"/>
+                <DataTrigger.EnterActions>
+                    <BeginStoryboard x:Name="spinStoryboard">
+                        <Storyboard>
+                            <DoubleAnimation Storyboard.TargetName="spinRotate" Storyboard.TargetProperty="Angle"
+                                             From="0" To="360" Duration="0:0:0.9" RepeatBehavior="Forever"/>
+                        </Storyboard>
+                    </BeginStoryboard>
+                </DataTrigger.EnterActions>
+                <DataTrigger.ExitActions>
+                    <StopStoryboard BeginStoryboardName="spinStoryboard"/>
+                </DataTrigger.ExitActions>
+            </DataTrigger>
+        </DataTemplate.Triggers>
+    </DataTemplate>
 
 </ResourceDictionary>
