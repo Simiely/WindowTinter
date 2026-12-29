@@ -3,6 +3,24 @@
 > 按版本从新到旧。开发入口见 [DEVELOPMENT.md](DEVELOPMENT.md)；更早的问题记录见 [docs/history/](docs/history/README.md)。
 > 版本号说明：WPF 重写阶段内部曾以「v11」指代；自 7.2.0 起统一使用 csproj 里的语义化版本。
 
+## 未发布（agent 优化：高 DPI 实测修复与路由审计 · P4）
+
+> 构建 0 警告（`-p:TreatWarningsAsErrors=true`）；单测 82/82（新增 17 例）；`behavior` 16/16；UI 交互冒烟 + 拾取器冒烟通过；`check_repo.py` PASS。实机环境 4070S-vm（Win11 IoT LTSC 24H2 / 1920×1080 / 任务栏在左 77px / VMware SVGA 3D），按用户指示不跑长测；原始记录在 `wt_p4/results.jsonl`（测试机临时目录，不入库）。
+
+### 高 DPI / 特殊窗口实测（新增覆盖）
+- **实时切换缩放实测 100/125/150/175%**（`DisplayConfigSetDeviceInfo` + `DISPLAYCONFIG_SOURCE_DPI_SCALE_SET`，无需注销）：主窗 DPI=96/120/144/168 且按 DPI 缩放、底板与目标 DWM 可见边界逐像素对齐、`PerMonitorV2` 生效、拾取器全屏覆盖（0,0,1920,1080）且高亮框中心偏差 ≤2px、最大化可见区恒等于工作区、快照/整窗压暗正常。200% 本机不可达（`maxScaleRel=3`）。
+- **特殊窗口**：负坐标（-213,-120）与右下越界目标底板对齐；无边框全屏目标；虚拟桌面 cloak（`Win+Ctrl+D` → `DWMWA_CLOAKED=2` 时底板隐藏、alpha 保持 127 → `Win+Ctrl+F4` 恢复对齐）；目标销毁后 1.5s 内自动重绑；DPI 不感知目标（系统虚拟化）对齐；高 DPI 下保存的 780×700 DIP 恢复。
+
+### 修复
+- **底板圆角按显示器 DPI 换算**：`EffectMath.CornerRadiusToDevicePixels`（`ceil(R*dpi/96)`，dpi=0 回退 96）+ `BlackPlate.ApplyWindowRegion` 用 `GetDpiForWindow(底板窗口)` 下发物理像素（原来把 DIP 值直接当物理像素，各档恒 14px；修复后 96/120/144/168 DPI 实测设备圆角 14/18/20-21/24-25）
+- **主窗高 DPI 钳进工作区**：`MainWindow.RestoreWindowState` 新增 `WorkAreaDip()` + 纯函数 `ClampWindowBounds`（尺寸在 `[MinWidth/MinHeight, 虚拟屏 DIP]`；有保存位置钳进虚拟屏保留多屏位置；无保存位置在主屏工作区居中）。修复 175% 默认启动 `top=-73`（标题栏按钮出屏）与 150%/175% 恢复 780×700 底部溢出 30/98px；100/125/150% 默认位置不变
+- **最大化钳制改用 `GetSystemMetricsForDpi(…, GetDpiForWindow(hwnd))`**（`MainWindow.OnWindowMessage`、`Native.GetSystemMetricsForDpi`）：与实测最大化边框（8/9/11/12px）一致（`GetSystemMetrics` 在 PMv2 下恒返回 8px 档）
+- **回归测试**：`EffectMathTests` 新增圆角 DIP→物理像素 10 组；新增 `WindowPlacementTests` 7 组（100% 居中不变、175% 默认钳制、150%/175% 恢复钳制、副屏负坐标保留、越界钳回、小于最小窗尺寸不抛异常）
+
+### 文档与审计
+- 新增 `docs/ROUTING_AUDIT.md`：事件链路（WinEvent→16ms 合并→TargetTracker→TargetState/EffectApplier）与命令链路（UI 输入→命令→MainViewModel→Settings）的职责边界、重复逻辑/耦合点、风险清单与「不做模块化重构」结论（附可选小步 S1–S4）
+- 更新 `docs/LIMITATIONS.md` §3（高 DPI 单屏已测范围；200% 不可达；混合 DPI 多屏/跨屏拖动仍未实测及原因）、`docs/VERIFICATION.md` §9（高 DPI 实测方法：探针自身 PMv2 防混坐标、缩放切换、圆角探针、高亮描边检测、最大化 rgn 盒、cloak、恢复校验）、`docs/DECISIONS.md` §10（圆角 DIP 语义、窗口钳制、ForDpi、不模块化、单屏边界）
+
 ## 未发布（agent 优化：深色极简 UI 与资源占用 · P3）
 
 > 构建 0 警告；单测 65/65；`behavior` 16/16；UI 交互冒烟（含拾取器）通过；`check_repo.py` PASS。按用户指示不跑长测，同口径交替 A/B（n=2–3 轮）见 `docs/PERFORMANCE.md` §10。

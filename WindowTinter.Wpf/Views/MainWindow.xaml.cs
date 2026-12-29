@@ -99,8 +99,14 @@ namespace WindowTinter.Views
                 return IntPtr.Zero;
 
             // 最大化矩形 = 工作区向外扩一圈不可见缩放边框（客户区正好等于工作区）
-            int fx = Native.GetSystemMetrics(Native.SM_CXSIZEFRAME) + Native.GetSystemMetrics(Native.SM_CXPADDEDBORDER);
-            int fy = Native.GetSystemMetrics(Native.SM_CYSIZEFRAME) + Native.GetSystemMetrics(Native.SM_CXPADDEDBORDER);
+            // 用 ForDpi 按窗口所在显示器 DPI 取边框度量（GetSystemMetrics 不随每显示器 DPI 变化）
+            uint dpi = Native.GetDpiForWindow(hwnd);
+            int fx = dpi > 0
+                ? Native.GetSystemMetricsForDpi(Native.SM_CXSIZEFRAME, dpi) + Native.GetSystemMetricsForDpi(Native.SM_CXPADDEDBORDER, dpi)
+                : Native.GetSystemMetrics(Native.SM_CXSIZEFRAME) + Native.GetSystemMetrics(Native.SM_CXPADDEDBORDER);
+            int fy = dpi > 0
+                ? Native.GetSystemMetricsForDpi(Native.SM_CYSIZEFRAME, dpi) + Native.GetSystemMetricsForDpi(Native.SM_CXPADDEDBORDER, dpi)
+                : Native.GetSystemMetrics(Native.SM_CYSIZEFRAME) + Native.GetSystemMetrics(Native.SM_CXPADDEDBORDER);
 
             mmi.ptMaxPosition.X = mi.rcWork.Left - fx;
             mmi.ptMaxPosition.Y = mi.rcWork.Top - fy;

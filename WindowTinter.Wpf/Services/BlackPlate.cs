@@ -41,7 +41,7 @@ namespace WindowTinter
         private int _shownX, _shownY, _shownW, _shownH;
         private bool _isShown; // 当前是否处于显示态（避免停用时/重复对齐时无谓 SetWindowPos）
 
-        /// <summary>圆角半径（0=关，矩形；1~20=px）。设值后下次 EnsureBehind 生效（走 RefreshForeground 触发）。</summary>
+        /// <summary>圆角半径（逻辑 DIP：0=关，矩形；1~32=px）。设值后下次 EnsureBehind 生效（走 RefreshForeground 触发）。</summary>
         public int CornerRadius { get; set; } = 14;
 
         private static void RegisterClassIfNeeded()
@@ -167,10 +167,14 @@ namespace WindowTinter
             catch (Exception ex) { Diag.Log($"BlackPlate.HidePlate failed: {ex.Message}"); }
         }
 
-        /// <summary>通过 SetWindowRgn 裁剪窗口形状。radius=0 恢复全矩形；radius&gt;0 圆角矩形。</summary>
+        /// <summary>
+        /// 通过 SetWindowRgn 裁剪窗口形状。radius 为逻辑圆角（DIP），按底板所在显示器 DPI 换算成设备像素
+        /// （ceil(R * dpi / 96)）后下发；0 恢复全矩形。
+        /// </summary>
         private void ApplyWindowRegion(int w, int h, int radius)
         {
-            int clamped = radius > 0 ? Math.Min(radius, Math.Min(w / 2, h / 2)) : 0;
+            int deviceRadius = EffectMath.CornerRadiusToDevicePixels(radius, Native.GetDpiForWindow(_hwnd));
+            int clamped = deviceRadius > 0 ? Math.Min(deviceRadius, Math.Min(w / 2, h / 2)) : 0;
 
             if (w == _rgnW && h == _rgnH && clamped == _rgnRadius)
                 return;

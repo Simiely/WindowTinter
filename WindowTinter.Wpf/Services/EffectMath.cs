@@ -22,5 +22,16 @@ namespace WindowTinter
 
         /// <summary>圆角裁到合法区间（0~32）。</summary>
         public static int NormalizeCornerRadius(int radius) => Math.Clamp(radius, 0, MaxCornerRadius);
+
+        /// <summary>
+        /// 圆角逻辑半径（DIP）→ 设备像素：ceil(R * dpi / 96)。
+        /// 底板 SetWindowRgn 用物理像素，按显示器 DPI 换算后各缩放下视觉圆角一致；dpi 无效（0）回退 96。
+        /// </summary>
+        public static int CornerRadiusToDevicePixels(int radiusDip, uint dpi)
+        {
+            if (radiusDip <= 0) return 0;
+            uint effective = dpi == 0 ? 96u : dpi;
+            return (int)Math.Ceiling(radiusDip * effective / 96.0);
+        }
     }
 }

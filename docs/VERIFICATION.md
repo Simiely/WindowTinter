@@ -66,3 +66,33 @@
 - 单实例 Mutex：测新版必须先结束旧进程，否则新进程直接退出或只唤起旧窗；
 - 强杀进程会留下目标窗口的分层状态，新实例启动时会修复；两次操作之间不要久留；
 - 部署前备份 `WindowTinter.settings.json` 不必做，但**不要把发布目录里的 settings 覆盖进部署目录**。
+
+## 9. 高 DPI / 特殊窗口实测方法（P4，T-20261229-007）
+
+### 9.1 前提与防混坐标
+
+- 先只读探测显示能力：`GetSystemMetrics(SM_CMONITORS/SM_XVIRTUALSCREEN/…)`、`EnumDisplayMonitors + GetMonitorInfoW + GetDpiForMonitor`、`QueryDisplayConfig + DisplayConfigGetDeviceInfo`。4070S-vm：单屏 1920×1080@96DPI、主屏、工作区左偏移 77px（任务栏在左）、VMware SVGA 3D（`QueryDisplayConfig` 活动路径=1）。
+- **探测脚本自身必须 PerMonitorV2 感知**：先调 `SetProcessDpiAwarenessContext(-4)`（或线程 `SetThreadDpiAwarenessContext(-4)`）。否则 `GetWindowRect` 会被 DPI 虚拟化，而 `DwmGetWindowAttribute(DWMWA_EXTENDED_FRAME_BOUNDS)` 仍是物理像素，坐标混用会误判「底板错位」（本次踩坑：未感知探针在 125% 看到 target 逻辑 rect 与 DWM 物理 rect 按 1.25 倍错开，实际底板对齐正确）。
+- 目标夹具（`wt_p4/harness.ps1`）同样 `-Awareness -4` 创建 PMv2 目标；另用 `-Awareness -1` 创建 DPI 不感知目标（测系统虚拟化）。
+- 拾取器高亮 = 目标 `GetWindowRect`（外框）加角标外扩：实测 overshoot 左/上 8px、右/下 6px（100%），125/150/175% 按比例 10/13/15 与 7/10/12，中心偏差 ≤2px。
+
+### 9.2 实时切换缩放（无需注销）
+
+- `DisplayConfigGetDeviceInfo` type=-3（`DISPLAYCONFIG_SOURCE_DPI_SCALE_GET`）：`{header(20B); minScaleRel; curScaleRel; maxScaleRel}`；`DisplayConfigSetDeviceInfo` type=-4（`SET`）：`{header; scaleRel}`（见 `wt_p4/dpi_scale.ps1`、`dpi_suite.py`）。`scaleRel` 为相对推荐缩放的步进（每步 25%）；本机 min=0 cur=0 max=3 → 100/125/150/175%。
+- `scaleRel` 超过 max 时调用返回 0 但实际不生效（实测 `set 4`：cur 字段变 4，但 `GetDpiForMonitor` 仍 168 → 200% 不可达）。
+- 切换后等 1.5–2s 待 `WM_DPICHANGED` 传播；**刚切完 `GetSystemMetrics` 可能返回上一档缓存值**（实测 `set 0` 后首个进程读到 5/5/7，稍后同调用为 4/4/4）。测试结束必须在 `finally` 里恢复原 `cur`。
+- 切换会真实改变当前会话桌面缩放（测试 VM 上执行，勿在生产桌面随手跑）。
+
+### 9.3 关键量测法
+
+- **底板对齐 / Z 序**：枚举 Z 序，目标下一窗口类名须为 `WindowTinter.BlackPlate`；`GetWindowRect(plate) == DwmGetWindowAttribute(target, DWMWA_EXTENDED_FRAME_BOUNDS)`；`GetLayeredWindowAttributes` 读目标 alpha=127。
+- **圆角物理像素**：`GetWindowRgn(plate, hrgn)` 后 `PtInRegion(hrgn, x, 0)` 扫首个为真的 x（`first_x`，同理 `first_y`）。GDI 栅格化下有效设备半径 ≈ `2*(first_x+1)`（实测 R=14 时：期望设备半径 14/18/21/25 → first_x 6/8/9/11，误差 ±1）。修复前各档 first_x 恒 6（缺陷）；修复后 6/8/9/11。
+- **拾取器高亮对齐**：UIA 找文本「拾取目标窗口」的 `BoundingRectangle` 中心点击（勿用固定坐标）；打开后显式 `SetWindowPos(target, HWND_TOPMOST)` 再 `SetWindowPos(picker, HWND_TOPMOST)` 保证 Z 序（picker 在最上层接 MouseMove，兜底枚举命中 target）；屏截 BitBlt 后用严格阈值（`b>215, r<30, 105<g<145`，即 `#0A84FF`/`#E6` 叠色；`#8EC8FF` 徽标被 r 滤掉）求描边包围盒并对比 overshoot/中心偏差；右键取消并确认关闭。桌面有其它应用窗口时勿依赖 `SetForegroundWindow`（前台锁会拒绝），也别把测试目标放到主窗下方。
+- **最大化**：`ShowWindow(SW_MAXIMIZE)` 后读 `GetWindowRect` + `GetWindowRgn+GetRgnBox`；可见区 = `win_origin + rgn_origin`、尺寸取 rgn 盒；应精确等于工作区物理像素（含左任务栏 77/96/116/135px 偏移）。
+- **虚拟桌面 cloak**：`keybd_event` 发 `Win+Ctrl+D` → 等 2.5s → 读目标 `DwmGetWindowAttribute(DWMWA_CLOAKED)`（应=2）与底板可见性（应隐藏、alpha 保持 127）→ `Win+Ctrl+F4` 返回 → cloak=0、底板重新可见且对齐。
+- **窗口状态恢复**：写入含 `WindowLeft/Top/Width/Height` 的 settings 后启动，检查窗口 rect 是否完整落在工作区（fits_work、溢出像素）。
+
+### 9.4 结果与证据位置
+
+- 脚本：`wt_p4/dpi_suite.py`（probe/set/suite/neg/desktop/restart/persist/unaware）、`wt_p4/dpi_scale.ps1`、`wt_p4/harness.ps1`、`wt_p4/uia_rect.ps1`；原始记录 `wt_p4/results.jsonl`；截图 `wt_p4/shot_*_picker.png`（均在测试机 `%TEMP%`，不随仓库提交）。
+- 汇总：见 `docs/ROUTING_AUDIT.md` §5 与 `CHANGELOG.md` P4 条目。

@@ -1,6 +1,8 @@
 using System;
 using System.ComponentModel;
+using System.Runtime.InteropServices;
 using System.Windows;
+using System.Windows.Interop;
 
 namespace WindowTinter.Views
 {
@@ -16,22 +18,73 @@ namespace WindowTinter.Views
             var s = _vm.GetSettings();
             if (s.WindowWidth > 50) Width = s.WindowWidth;
             if (s.WindowHeight > 50) Height = s.WindowHeight;
+
+            var vLeft = SystemParameters.VirtualScreenLeft;
+            var vTop = SystemParameters.VirtualScreenTop;
+            var vWidth = SystemParameters.VirtualScreenWidth;
+            var vHeight = SystemParameters.VirtualScreenHeight;
+
+            bool hasPos = false;
+            double left = 0, top = 0;
             if (s.WindowLeft >= 0 && s.WindowTop >= 0)
             {
                 // 校验位置在可见屏幕内（多屏拔掉后防止窗口飞出）
-                var vLeft = SystemParameters.VirtualScreenLeft;
-                var vTop = SystemParameters.VirtualScreenTop;
-                var vRight = vLeft + SystemParameters.VirtualScreenWidth;
-                var vBottom = vTop + SystemParameters.VirtualScreenHeight;
-                if (s.WindowLeft + Width > vLeft + 50 && s.WindowLeft < vRight - 50 &&
-                    s.WindowTop + Height > vTop + 50 && s.WindowTop < vBottom - 50)
+                if (s.WindowLeft + Width > vLeft + 50 && s.WindowLeft < vLeft + vWidth - 50 &&
+                    s.WindowTop + Height > vTop + 50 && s.WindowTop < vTop + vHeight - 50)
                 {
-                    WindowStartupLocation = WindowStartupLocation.Manual;
-                    Left = s.WindowLeft;
-                    Top = s.WindowTop;
+                    hasPos = true;
+                    left = s.WindowLeft;
+                    top = s.WindowTop;
                 }
             }
+
+            // 高 DPI 小屏（如 1080p@175% 工作区仅约 1020×617 DIP）下 780×700 放不下：
+            // 尺寸/位置钳回可见区（无保存位置时在工作区居中），避免标题栏或底栏跑到屏幕外。
+            var wa = WorkAreaDip();
+            (left, top, Width, Height) = ClampWindowBounds(Width, Height, MinWidth, MinHeight, hasPos, left, top,
+                wa.Left, wa.Top, wa.Width, wa.Height, vLeft, vTop, vWidth, vHeight);
+            WindowStartupLocation = WindowStartupLocation.Manual;
+            Left = left;
+            Top = top;
+
             if (s.WindowMaximized) WindowState = WindowState.Maximized;
+        }
+
+        /// <summary>当前窗口所在显示器的工作区（DIP）：物理工作区 ÷ 窗口 DPI 比例。</summary>
+        private Rect WorkAreaDip()
+        {
+            var hwnd = new WindowInteropHelper(this).Handle;
+            var mi = new Native.MONITORINFO { cbSize = Marshal.SizeOf<Native.MONITORINFO>() };
+            if (hwnd == IntPtr.Zero ||
+                !Native.GetMonitorInfoW(Native.MonitorFromWindow(hwnd, Native.MONITOR_DEFAULTTONEAREST), ref mi))
+                return SystemParameters.WorkArea;
+            uint dpi = Native.GetDpiForWindow(hwnd);
+            double scale = dpi > 0 ? dpi / 96.0 : 1.0;
+            return new Rect(mi.rcWork.Left / scale, mi.rcWork.Top / scale, mi.rcWork.Width / scale, mi.rcWork.Height / scale);
+        }
+
+        /// <summary>
+        /// 窗口尺寸/位置钳制（纯计算，DIP）：尺寸限制在 [MinWidth/MinHeight, 虚拟屏尺寸]；
+        /// 有保存位置时钳进虚拟屏范围（保留多屏位置），无保存位置时在主屏工作区居中。
+        /// </summary>
+        internal static (double Left, double Top, double Width, double Height) ClampWindowBounds(
+            double width, double height, double minWidth, double minHeight,
+            bool hasSavedPosition, double left, double top,
+            double workLeft, double workTop, double workWidth, double workHeight,
+            double vLeft, double vTop, double vWidth, double vHeight)
+        {
+            double maxW = Math.Max(minWidth, vWidth);
+            double maxH = Math.Max(minHeight, vHeight);
+            width = Math.Clamp(width, minWidth, maxW);
+            height = Math.Clamp(height, minHeight, maxH);
+            if (!hasSavedPosition)
+            {
+                left = workLeft + (workWidth - width) / 2;
+                top = workTop + (workHeight - height) / 2;
+            }
+            left = Math.Clamp(left, vLeft, Math.Max(vLeft, vLeft + vWidth - width));
+            top = Math.Clamp(top, vTop, Math.Max(vTop, vTop + vHeight - height));
+            return (left, top, width, height);
         }
 
         /// <summary>保存窗口最终位置/尺寸/最大化到 Settings（真实退出时调用）。</summary>

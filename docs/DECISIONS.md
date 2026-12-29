@@ -57,3 +57,11 @@ P3 起主窗是普通矩形不透明窗口：`WindowChrome.CornerRadius=0`、无
 - 数字必须注明来源与测试条件；没测过的写「未验证」。
 - CHANGELOG 只写真实提交里的改动，不写计划。
 - 发布版本的版本号只维护在 `WindowTinter.Wpf.csproj`。
+
+## 10. 高 DPI 行为收口与路由审计结论（P4，T-20261229-007）
+
+- **底板圆角语义定为「逻辑 DIP」**：配置值（0~32）按底板窗口所在显示器 DPI 换算为物理像素 `ceil(R * dpi / 96)` 再交给 `CreateRoundRectRgn`（`EffectMath.CornerRadiusToDevicePixels` + `Native.GetDpiForWindow`）。理由：旧代码把 DIP 值直接当物理像素，125/150/175% 实测圆角恒 14px（视觉随缩放变小），与旧文档声称的 `ceil(R * DpiScaleX)` 不符；按显示器 DPI 换算后目标窗口（含 DPI 不感知被系统缩放的目标）圆角在各档视觉一致。不用 `GetDpiForWindow(目标)`：目标若 DPI 不感知，该 API 返回 96，拿不到显示器真实缩放。
+- **主窗尺寸/位置以 DIP 钳进可见区，不再放任 CenterScreen/恢复值溢出工作区**：`RestoreWindowState` 用 `WorkAreaDip()`（`GetMonitorInfoW` 物理工作区 ÷ 窗口 DPI）与纯函数 `ClampWindowBounds`：尺寸限制在 `[MinWidth/MinHeight, 虚拟屏 DIP]`；有保存位置时钳进虚拟屏（保留多屏位置，不被拉回主屏）；无保存位置时在主屏工作区居中。理由：175% 默认启动 `top=-73`（标题栏按钮出屏）、150%/175% 恢复 780×700 底部溢出 30/98px（底栏按钮不可达）。200% 下 1080p 工作区 540 DIP < `MinHeight=560` 时仍会受最小尺寸约束（本机不可达，记为未验证，不再为此改 MinHeight）。
+- **最大化钳制边框度量改用 `GetSystemMetricsForDpi(…, GetDpiForWindow(hwnd))`**：PerMonitorV2 下 `GetSystemMetrics` 不随显示器 DPI 变化（实测 100–175% 恒 4/4/4），`ForDpi` 才给出 8/9/11/12 与实际最大化边框一致。单屏各档实测可见区=工作区；混合 DPI 多屏仍为未验证项。
+- **路由链路不做模块化重构**：审计见 `docs/ROUTING_AUDIT.md`；链路 A 四段职责清晰、效果落地单一入口（`ApplyEntryEffect → EffectApplier.Apply → Sync`）；链路 B 手动通知与分散 `Save()` 是已知取舍，仅记录为可选小步（S1–S4），不做「拆 Handler / 引框架 / 异步队列」。
+- **多屏相关不凭推断下结论**：本测试机单显示器（活动路径=1），跨不同 DPI 屏拖动、副屏最大化/恢复、副屏 `WM_DPICHANGED` 实测均为未验证，后续有双屏环境按 `docs/VERIFICATION.md` §9 的方法复测。
