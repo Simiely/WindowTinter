@@ -20,7 +20,7 @@
 
 ## 下载与运行
 
-从 [Releases](https://github.com/Simiely/WindowTinter/releases) 下载 `WindowTinter-v7.3.2-win-x64.zip`，解压后直接运行 `WindowTinter.exe`。
+从 [Releases](https://github.com/Simiely/WindowTinter/releases) 下载 `WindowTinter-v7.6.0-win-x64.zip`，解压后直接运行 `WindowTinter.exe`。
 
 **前提**：
 

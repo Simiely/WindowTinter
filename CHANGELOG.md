@@ -3,63 +3,65 @@
 > 按版本从新到旧。开发入口见 [DEVELOPMENT.md](DEVELOPMENT.md)；更早的问题记录见 [docs/history/](docs/history/README.md)。
 > 版本号说明：WPF 重写阶段内部曾以「v11」指代；自 7.2.0 起统一使用 csproj 里的语义化版本。
 
-## 未发布（agent 优化：Fowler 重构 R1 低风险清理）
+## v7.6.0 — 2026-12-29（WPF 优化与重构：P2–P4 + R1）
 
-> 基线 `12a5a9b`（P4）；4 项独立 commit（Two Hats，纯 Extract/Move，行为不变，不引框架/不新增无关抽象）；每项门禁：构建 0 警告（`-p:TreatWarningsAsErrors=true`）、单测全过（82→89）、`behavior` 16/16、UI + 拾取器冒烟、`check_repo.py` PASS；按用户指示不跑长测；实机 4070S-vm（Win11 IoT LTSC 24H2 / 1920×1080 / 100%）。
+本版本汇总 4070S 优化与重构四阶段：UI 一屏两区收口（P2 底座 3）、深色极简 UI 与资源占用优化（P3）、高 DPI 100–175% 实测修复与路由只读审计（P4）、Fowler R1 低风险重构（R1）；最终门禁：构建 0 警告、单测 89/89、`behavior` 16/16、UI + 拾取器冒烟、`check_repo.py` PASS。
 
-### 重构项（每项单独 commit）
+> R1 基线 `12a5a9b`（P4）；4 项独立 commit（Two Hats，纯 Extract/Move，行为不变，不引框架/不新增无关抽象）；每项门禁：构建 0 警告（`-p:TreatWarningsAsErrors=true`）、单测全过（82→89）、`behavior` 16/16、UI + 拾取器冒烟、`check_repo.py` PASS；按用户指示不跑长测；实机 4070S-vm（Win11 IoT LTSC 24H2 / 1920×1080 / 100%）。
+
+#### 重构项（每项单独 commit）
 - **R1-1 落盘入口收敛**（`31ae100`）：立即写盘 10 处 + 防抖 tick 统一走 `SaveSettings()`（`MainViewModel.Commands.cs` 为唯一 `_settings.Save()` 调用点）；4 处滑块手工 `Stop/Start` 抽为 `SaveSettingsDebounced()`。现场核对：立即写盘与 200ms 防抖语义有意不同（`Shutdown()` 先停计时器再落盘、强杀依赖立即写盘），**未把立即保存改成防抖**，只收敛入口、各调用点语义不变
 - **R1-2 hwnd 查找收敛**（`4d70e83`）：新增 `MainViewModel.FindEntryByHwnd`，替换 `MainViewModel.Events.cs` 4 处线性查找（最小化/销毁/冲刷刷新/冲刷快照）
 - **R1-3 最小化抑制判断收敛**（`1eee4c7`）：250ms 窗口与有效抑制判断移到 `TargetState.MinimizeSuppressionWindowMs` / `IsMinimizeSuppressionActive`（唯一判断点，`EffectApplier` 与 `TargetState.Compute` 共用）；`TargetEntry` 以 `Begin/End/ResolveMinimizeSuppression` 封装置位/清零/过期清位（字段私有）；`TargetState.Compute` 签名不变（P1 语义不变）；`TargetStateTests` 新增 7 组（249/250/251 边界、目标不可见不按时间解除等）
 - **R1-4 卡片属性通知 helper**（`2fa1b3e`）：`TargetViewModel` 新增 `RaiseProperties(string[])`，`RefreshCardVisuals`（15 项）/ `RefreshMeta`（7 项）/ `SetShotFailed`（2 项）改用集中清单，通知集合与原实现一致
 
-### 文档
+#### 文档
 - 更新 `docs/ROUTING_AUDIT.md`（B2/S1/S2 标为已完成；新增 §6：R1 落地记录、跳过项与未验证项）
 
-### 跳过 / 未做 / 未验证
+#### 跳过 / 未做 / 未验证
 - 跳过项：无（4 项现场核对均存在且收益成立）；R2（`SettingsStore` / `WindowPlacement`）按要求暂不做
 - 未验证项：混合 DPI 多屏 / 200% 缩放 / Win10（沿用 P4 边界；本次为行为等价重构）。UI 冒烟曾因桌面其他窗口（豆包「快捷启动」）覆盖右侧面板导致点击落空，重跑后全步骤符合预期
 
-## 未发布（agent 优化：高 DPI 实测修复与路由审计 · P4）
+### P4 · 高 DPI 实测修复与路由审计
 
 > 构建 0 警告（`-p:TreatWarningsAsErrors=true`）；单测 82/82（新增 17 例）；`behavior` 16/16；UI 交互冒烟 + 拾取器冒烟通过；`check_repo.py` PASS。实机环境 4070S-vm（Win11 IoT LTSC 24H2 / 1920×1080 / 任务栏在左 77px / VMware SVGA 3D），按用户指示不跑长测；原始记录在 `wt_p4/results.jsonl`（测试机临时目录，不入库）。
 
-### 高 DPI / 特殊窗口实测（新增覆盖）
+#### 高 DPI / 特殊窗口实测（新增覆盖）
 - **实时切换缩放实测 100/125/150/175%**（`DisplayConfigSetDeviceInfo` + `DISPLAYCONFIG_SOURCE_DPI_SCALE_SET`，无需注销）：主窗 DPI=96/120/144/168 且按 DPI 缩放、底板与目标 DWM 可见边界逐像素对齐、`PerMonitorV2` 生效、拾取器全屏覆盖（0,0,1920,1080）且高亮框中心偏差 ≤2px、最大化可见区恒等于工作区、快照/整窗压暗正常。200% 本机不可达（`maxScaleRel=3`）。
 - **特殊窗口**：负坐标（-213,-120）与右下越界目标底板对齐；无边框全屏目标；虚拟桌面 cloak（`Win+Ctrl+D` → `DWMWA_CLOAKED=2` 时底板隐藏、alpha 保持 127 → `Win+Ctrl+F4` 恢复对齐）；目标销毁后 1.5s 内自动重绑；DPI 不感知目标（系统虚拟化）对齐；高 DPI 下保存的 780×700 DIP 恢复。
 
-### 修复
+#### 修复
 - **底板圆角按显示器 DPI 换算**：`EffectMath.CornerRadiusToDevicePixels`（`ceil(R*dpi/96)`，dpi=0 回退 96）+ `BlackPlate.ApplyWindowRegion` 用 `GetDpiForWindow(底板窗口)` 下发物理像素（原来把 DIP 值直接当物理像素，各档恒 14px；修复后 96/120/144/168 DPI 实测设备圆角 14/18/20-21/24-25）
 - **主窗高 DPI 钳进工作区**：`MainWindow.RestoreWindowState` 新增 `WorkAreaDip()` + 纯函数 `ClampWindowBounds`（尺寸在 `[MinWidth/MinHeight, 虚拟屏 DIP]`；有保存位置钳进虚拟屏保留多屏位置；无保存位置在主屏工作区居中）。修复 175% 默认启动 `top=-73`（标题栏按钮出屏）与 150%/175% 恢复 780×700 底部溢出 30/98px；100/125/150% 默认位置不变
 - **最大化钳制改用 `GetSystemMetricsForDpi(…, GetDpiForWindow(hwnd))`**（`MainWindow.OnWindowMessage`、`Native.GetSystemMetricsForDpi`）：与实测最大化边框（8/9/11/12px）一致（`GetSystemMetrics` 在 PMv2 下恒返回 8px 档）
 - **回归测试**：`EffectMathTests` 新增圆角 DIP→物理像素 10 组；新增 `WindowPlacementTests` 7 组（100% 居中不变、175% 默认钳制、150%/175% 恢复钳制、副屏负坐标保留、越界钳回、小于最小窗尺寸不抛异常）
 
-### 文档与审计
+#### 文档与审计
 - 新增 `docs/ROUTING_AUDIT.md`：事件链路（WinEvent→16ms 合并→TargetTracker→TargetState/EffectApplier）与命令链路（UI 输入→命令→MainViewModel→Settings）的职责边界、重复逻辑/耦合点、风险清单与「不做模块化重构」结论（附可选小步 S1–S4）
 - 更新 `docs/LIMITATIONS.md` §3（高 DPI 单屏已测范围；200% 不可达；混合 DPI 多屏/跨屏拖动仍未实测及原因）、`docs/VERIFICATION.md` §9（高 DPI 实测方法：探针自身 PMv2 防混坐标、缩放切换、圆角探针、高亮描边检测、最大化 rgn 盒、cloak、恢复校验）、`docs/DECISIONS.md` §10（圆角 DIP 语义、窗口钳制、ForDpi、不模块化、单屏边界）
 
-## 未发布（agent 优化：深色极简 UI 与资源占用 · P3）
+### P3 · 深色极简 UI 与资源占用
 
 > 构建 0 警告；单测 65/65；`behavior` 16/16；UI 交互冒烟（含拾取器）通过；`check_repo.py` PASS。按用户指示不跑长测，同口径交替 A/B（n=2–3 轮）见 `docs/PERFORMANCE.md` §10。
 
-### 深色极简（仅深色、普通矩形不透明）
+#### 深色极简（仅深色、普通矩形不透明）
 - **主窗改普通矩形不透明窗口**：`WindowChrome.CornerRadius=0`；删除 `WindowGeometry`、`ApplyOuterRegion()`（`CreateRoundRectRgn` + `SetWindowRgn`）与 `RootContent.Clip` 裁切及其 `SizeChanged/StateChanged/DpiChanged` 重建；运行时窗口区域 `COMPLEXREGION` → `SIMPLEREGION`（矩形），不设 `AllowsTransparency`（非 layered）
 - **去圆角 / 阴影 / 渐变 / 装饰动画**：全部主题画刷改 `SolidColorBrush`（删除 4 个 `LinearGradientBrush`）；删除 4 处 `DropShadowEffect`、1 处 `BlurEffect`、2 处 `Storyboard` 循环旋转（刷新按钮为文字「刷新/刷新中」，单卡 spinner 删除）；控件/行模板/拾取器 HUD/更新对话框全部直角纯色（`CornerRadius` 27/6/8/1→0，`Ellipse` 9→0）
 - **控件最简模板**：`BtnSmall`/`LinkButtonDanger`/`TrayMenuItemDanger` 合并为 `BasedOn`，`BtnCaptionClose` 并入 `BtnCaption`（ControlTemplate 25→20）；空状态插画删除；搜索框占位文案原 DataTrigger 失效问题修复（绑定 `AncestorType=TextBox`）
 - **死代码清理**：`TargetViewModel.SetShot(DrawingBitmap)`/`ShotVisible`/`AliasVisible`/`SetRefreshing`/`SetAnimationsEnabled`；`MainViewModel.StatusText`/`StatusColor`/`BadgeText` 与动画开关
 
-### 资源占用
+#### 资源占用
 - **列表虚拟化**：目标列表改 `ItemsControl` 自定义模板（内嵌 `ScrollViewer(CanContentScroll=True) + ItemsPresenter + VirtualizingStackPanel`，`Recycling` + 像素滚动）；40 目标时物化行 40→10、UIA 节点 304→119（−61%），WS −6.2 MB / Priv −3.8 MB
 - **缩略图按需 + 小型化**：`_uiActive`（主窗可见且非最小化）门控，静默启动 `/startup`、收托盘、最小化不抓图；重新可见只为 `HasShot=false` 补抓；抓图尺寸 100×48 → 64×36（=显示尺寸）；隐藏态 5 目标线程 16→11、句柄 407→384、WS −2.1 MB
 - **可见态空闲资源**：5 目标 + 主窗可见交替 A/B：WS 136.54→128.95 MB（−5.6%）、Priv 63.89→57.85 MB（−9.5%）、空闲 CPU 中位 3.255%→0.652%（范围不重叠）；启动耗时无显著回退
 - **PublishReadyToRun**：评估后维持不启用（沿用 `PERFORMANCE.md` §7 实测：无启动收益、体积 +244 KB）
 - **不变项**：P1 效果层（`TargetState`/`Sync`/共享 ticker/黑底板 Z 序/自动重绑）与 `Settings` 兼容零改动
 
-## 未发布（agent 优化：UI 一屏两区收口 · P2 底座 3）
+### P2 · UI 一屏两区收口（底座 3）
 
 > 构建 0 警告；单测 65 例通过（原 66 例中 2 例调参/越界用例合并为 1 例「旧配置字段被忽略且不误标迁移」守门用例）。按用户指示，小体量 UI 改动不跑长时间测试：1 轮 16 项行为走查 + 1 次界面交互冒烟。
 
-### UI 一屏两区收口
+#### UI 一屏两区收口
 - **窗口 6→3**：`SettingsDialog`、`AboutDialog` 并入主窗口右侧常驻面板；`RenameDialog` 改为右侧内联别名输入（Enter/失焦提交，留空恢复默认名）；保留 `MainWindow`、`WindowPickerWindow`、`UpdateDialog`。删除 `CardsPanel`（改为单列行列表）
 - **左目标行列表 + 右属性面板**：行 = 缩略图 / 名称 / 状态点 / 副行 / 徽标（整行是 `Button`，Enter/Space 与鼠标同路径）；右侧 = 目标属性（别名、压暗、圆角、单卡启停、恢复全局、删除）+ 全局默认（压暗、圆角、全部恢复跟随全局）+ 系统（黑色底板、开机自启、最小化到托盘）+ 关于（配置文件夹、检查更新、GitHub、恢复默认）。去掉每卡内联滑块、折叠 chevron、单卡按钮、双列布局与全局折叠面板
 - **调参残留移出用户面**：删除 `Ctrl+Alt` 圆角快捷键、底栏读数与 `Settings` 的 `CornerOuter/Frame/Clip/Inset`、`CornerTuned`、`DebugCorner`；圆角固定为 `WindowGeometry` 常量 23/14/13/0；旧配置里的这些字段（含 `CardsPerRow`、`GlobalPanelExpanded`）读取时安全忽略
