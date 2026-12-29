@@ -31,16 +31,17 @@ namespace WindowTinter
         private IntPtr _hwnd = IntPtr.Zero;
 
         private Bitmap _cachedBmp;
-        private int _cachedW, _cachedH, _cachedCornerRadius;
+        private int _cachedW, _cachedH;       // 纯黑位图缓存键：只由宽高决定（圆角走 SetWindowRgn，不影响位图内容）
         private IntPtr _hBmp = IntPtr.Zero;   // 由 _cachedBmp 派生的 GDI 位图句柄，跨帧缓存减少句柄抖动
+        private int _renderedW, _renderedH;   // 最近一次 UpdateLayeredWindow 成功的尺寸
 
         private int _rgnW, _rgnH, _rgnRadius; // 窗口区域缓存（SetWindowRgn 传入后由系统管理）
 
-        private IntPtr _lastTarget = IntPtr.Zero;
-        private int _lastX, _lastY, _lastW, _lastH;
-        private bool _isShown; // 当前是否已 ShowWindow 状态（避免停用时每 500ms 重复 SetWindowPos）
+        private IntPtr _shownTarget = IntPtr.Zero; // 最近一次成功落下的目标与几何
+        private int _shownX, _shownY, _shownW, _shownH;
+        private bool _isShown; // 当前是否处于显示态（避免停用时/重复对齐时无谓 SetWindowPos）
 
-        /// <summary>圆角半径（0=关，矩形；1~20=px）。设值后下次 AlignBehind 生效（走 RefreshForeground 触发）。</summary>
+        /// <summary>圆角半径（0=关，矩形；1~20=px）。设值后下次 EnsureBehind 生效（走 RefreshForeground 触发）。</summary>
         public int CornerRadius { get; set; } = 14;
 
         private static void RegisterClassIfNeeded()
@@ -85,49 +86,66 @@ namespace WindowTinter
         }
 
         /// <summary>
-        /// 把底板钉到目标正后方（hWndInsertAfter = 目标句柄），并渲染不透明纯黑。
-        /// 原型 B：每次调用都 SetWindowPos 维护"Z 序不变式"（黑底 = 目标紧邻下方）；
-        /// 渲染（ULW/圆角）仅在几何变化时执行，避免无谓 GDI 开销。
+        /// 确保底板紧贴目标正后方（hWndInsertAfter = 目标句柄）。幂等且按最小差异落系统调用（底座 1）：
+        /// - 几何/目标未变且 Z 序不变式成立（GetWindow(plate, GW_HWNDPREV) == target）：零 SetWindowPos；
+        /// - 只有 Z 序破坏：仅重排（SWP_NOMOVE|SWP_NOSIZE，不重绘）；
+        /// - 几何变化：SetWindowPos（已显示时不带 SWP_SHOWWINDOW）；尺寸变化才重建位图并 ULW；圆角变化只换窗口区域。
         /// </summary>
-        public void AlignBehind(IntPtr targetHandle, Native.RECT r)
+        public void EnsureBehind(IntPtr targetHandle, Native.RECT r)
         {
             // 摆板失败不得抛到 UI 线程（事件回调/轮询都在 UI 线程）
-            try { AlignBehindCore(targetHandle, r); }
-            catch (Exception ex) { Diag.Log($"BlackPlate.AlignBehind failed: {ex.Message}"); }
+            try { EnsureBehindCore(targetHandle, r); }
+            catch (Exception ex) { Diag.Log($"BlackPlate.EnsureBehind failed: {ex.Message}"); }
         }
 
-        private void AlignBehindCore(IntPtr targetHandle, Native.RECT r)
+        private void EnsureBehindCore(IntPtr targetHandle, Native.RECT r)
         {
             int w = r.Width;
             int h = r.Height;
             if (w <= 0 || h <= 0) { HidePlate(); return; }
-            int x = r.Left;
-            int y = r.Top;
 
             EnsureHandle();
             if (_hwnd == IntPtr.Zero) return;
 
-            bool posChanged = targetHandle != _lastTarget
-                || x != _lastX || y != _lastY || w != _lastW || h != _lastH;
+            bool sameTarget = targetHandle == _shownTarget;
+            bool sameGeom = _isShown && sameTarget
+                && r.Left == _shownX && r.Top == _shownY && w == _shownW && h == _shownH;
+
+            if (sameGeom)
+            {
+                // 几何未变：只校验 Z 序不变式（底板应紧邻目标正下方），成立就不再碰目标窗口
+                Win32Diag.Inc(ref Win32Diag.GetWindow);
+                if (Native.GetWindow(_hwnd, Native.GW_HWNDPREV) != targetHandle)
+                {
+                    Win32Diag.Inc(ref Win32Diag.SwpPlate);
+                    if (!Native.SetWindowPos(_hwnd, targetHandle, 0, 0, 0, 0,
+                        Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE))
+                    {
+                        Diag.Log($"BlackPlate.SetWindowPos(reorder) failed: hwnd=0x{_hwnd:X} target=0x{targetHandle:X}");
+                        return;
+                    }
+                }
+                ApplyWindowRegion(w, h, CornerRadius); // 圆角变化时仅更新裁剪区域
+                return;
+            }
 
             // 关键：用目标句柄作为 hWndInsertAfter，使底板在 Z 序中紧挨目标之下。
+            uint flags = Native.SWP_NOACTIVATE | (_isShown ? 0u : Native.SWP_SHOWWINDOW);
             Win32Diag.Inc(ref Win32Diag.SwpPlate);
             if (!Native.SetWindowPos(_hwnd, targetHandle,
-                x, y, w, h,
-                Native.SWP_NOACTIVATE | Native.SWP_SHOWWINDOW))
+                r.Left, r.Top, w, h, flags))
             {
-                Diag.Log($"BlackPlate.SetWindowPos failed: hwnd=0x{_hwnd:X} target=0x{targetHandle:X} rect=({x},{y},{w},{h})");
+                Diag.Log($"BlackPlate.SetWindowPos failed: hwnd=0x{_hwnd:X} target=0x{targetHandle:X} rect=({r.Left},{r.Top},{w},{h})");
                 return; // 位置没落下去，不写缓存，下次继续尝试
             }
             _isShown = true;
+            (_shownTarget, _shownX, _shownY, _shownW, _shownH) = (targetHandle, r.Left, r.Top, w, h);
 
-            if (posChanged)
-                (_lastTarget, _lastX, _lastY, _lastW, _lastH) = (targetHandle, x, y, w, h);
+            ApplyWindowRegion(w, h, CornerRadius);
 
-            ApplyWindowRegion(w, h);
-
-            if (posChanged)
-                RenderSolidBlack(x, y, w, h);
+            // 只有首次显示或尺寸变化才重建位图 + 重绘；仅移动位置时内容随窗口移动，无需 ULW
+            if (w != _renderedW || h != _renderedH)
+                RenderSolidBlack(r.Left, r.Top, w, h);
         }
 
         /// <summary>隐藏底板（SWP_NOZORDER：隐藏时明确不改 Z 序）。幂等：已隐藏时不再发系统调用。</summary>
@@ -150,10 +168,9 @@ namespace WindowTinter
         }
 
         /// <summary>通过 SetWindowRgn 裁剪窗口形状。radius=0 恢复全矩形；radius&gt;0 圆角矩形。</summary>
-        private void ApplyWindowRegion(int w, int h)
+        private void ApplyWindowRegion(int w, int h, int radius)
         {
-            int r = CornerRadius;
-            int clamped = r > 0 ? Math.Min(r, Math.Min(w / 2, h / 2)) : 0;
+            int clamped = radius > 0 ? Math.Min(radius, Math.Min(w / 2, h / 2)) : 0;
 
             if (w == _rgnW && h == _rgnH && clamped == _rgnRadius)
                 return;
@@ -178,7 +195,8 @@ namespace WindowTinter
 
         private void RenderSolidBlack(int x, int y, int w, int h)
         {
-            if (_cachedBmp == null || w != _cachedW || h != _cachedH || CornerRadius != _cachedCornerRadius)
+            // 纯黑位图内容与圆角无关（圆角由 SetWindowRgn 裁剪）：缓存键只用宽高，改圆角不重建位图
+            if (_cachedBmp == null || w != _cachedW || h != _cachedH)
             {
                 if (_hBmp != IntPtr.Zero) { Native.DeleteObject(_hBmp); _hBmp = IntPtr.Zero; }
                 _cachedBmp?.Dispose();
@@ -186,7 +204,6 @@ namespace WindowTinter
                 using (var g = Graphics.FromImage(_cachedBmp))
                     g.Clear(Color.Black);
                 _cachedW = w; _cachedH = h;
-                _cachedCornerRadius = CornerRadius;
             }
 
             IntPtr hdcScreen = Native.GetDC(IntPtr.Zero);
@@ -223,6 +240,7 @@ namespace WindowTinter
                 {
                     Diag.Log($"BlackPlate.UpdateLayeredWindow failed: hwnd=0x{_hwnd:X} rect=({w},{h})");
                 }
+                _renderedW = w; _renderedH = h;
             }
             finally
             {

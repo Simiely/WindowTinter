@@ -18,57 +18,73 @@ namespace WindowTinter
             catch (Exception ex) { Diag.Log("ApplyEntryEffect", ex); }
         }
 
-        /// <summary>效果应用实现：差异计算 alpha/黑底，有变化才落系统调用。</summary>
+        /// <summary>效果应用实现：算出唯一期望状态（TargetState），交给 Sync 做差异落地。</summary>
         private static void ApplyCore(TargetEntry entry, bool visible,
             bool globallyEnabled, bool backdropEnabled, int dimPercent)
         {
             IntPtr h = entry.Tracker.TargetHandle;
             if (h == IntPtr.Zero) return;
 
-            int bgPct = dimPercent;
-
             // 最小化抑制兜底：恢复后（可见且非图标化）且已过动画窗口，才允许底板重新显示
             if (entry.MinimizeSuppressed && visible &&
                 Environment.TickCount64 - entry.MinimizeSuppressedAtMs >= 250)
                 entry.MinimizeSuppressed = false;
 
-            // 全局总闸关闭 / 本卡停用 / 目标不可见 / 最小化抑制：一律隐藏底板并还原窗口原透明度。
-            // 单卡停用与全局暂停分层：全局关闭时各卡自己的 Enabled 状态保持不变。
-            if (!globallyEnabled || !entry.Info.Enabled || !visible || entry.MinimizeSuppressed)
-            {
-                entry.Plate.HidePlate();
-                // 目标本来就置顶时不剥掉；否则清理历史置顶残留
-                SetTargetTopmost(h, entry.StateCaptured && entry.OriginalTopmost);
-                // 还原到绑定前的 alpha（原本就分层的目标可能是 200 之类的自定义值，不能写死 255）
-                byte restoreAlpha = entry.StateCaptured && entry.OriginalLayered ? entry.OriginalAlpha : (byte)255;
-                if (entry.LastAlpha != restoreAlpha)
-                {
-                    SetTargetAlpha(h, restoreAlpha, entry.OriginallyLayered ?? false);
-                    entry.LastAlpha = restoreAlpha;
-                }
-                return;
-            }
+            bool effectOn = globallyEnabled && entry.Info.Enabled && visible && !entry.MinimizeSuppressed;
 
-            byte targetAlpha = EffectMath.AlphaFromDimPercent(bgPct);
-            if (entry.LastAlpha != targetAlpha)
+            // 只有期望显示底板时才查询几何（隐藏态不查 DWM 扩展边界）
+            Native.RECT rect = default;
+            bool plateWanted = effectOn && backdropEnabled && !entry.Tracker.IsTargetCloaked;
+            if (plateWanted)
             {
-                if (targetAlpha < 255 && entry.OriginallyLayered == null)
+                Win32Diag.Inc(ref Win32Diag.VRect);
+                rect = Native.GetVisibleWindowRect(h);
+            }
+            bool rectValid = plateWanted && rect.Width > 0 && rect.Height > 0;
+
+            // 还原到绑定前的 alpha（原本就分层的目标可能是 200 之类的自定义值，不能写死 255）
+            byte restoreAlpha = entry.StateCaptured && entry.OriginalLayered ? entry.OriginalAlpha : (byte)255;
+
+            var desired = TargetState.Compute(
+                globallyEnabled, entry.Info.Enabled, visible, entry.MinimizeSuppressed,
+                backdropEnabled, entry.Tracker.IsTargetCloaked, rectValid,
+                dimPercent, restoreAlpha, entry.StateCaptured && entry.OriginalTopmost);
+
+            Sync(entry, h, desired, rect);
+        }
+
+        /// <summary>差异落地：期望状态与已应用状态逐项比较，没变的分支零系统调用。</summary>
+        private static void Sync(TargetEntry entry, IntPtr h, in TargetState desired, Native.RECT rect)
+        {
+            var applied = entry.Applied;
+
+            // 1) 目标透明度：值没变不落任何系统调用（避免 WinEvent 自触发回环）
+            if (desired.Alpha != applied.Alpha)
+            {
+                if (desired.EffectOn && desired.Alpha < 255 && entry.OriginallyLayered == null)
                 {
                     Win32Diag.Inc(ref Win32Diag.ExStyle);
                     long ex = Native.GetWindowLongPtr(h, Native.GWL_EXSTYLE).ToInt64();
                     entry.OriginallyLayered = (ex & Native.WS_EX_LAYERED) != 0;
                 }
-                SetTargetAlpha(h, targetAlpha, entry.OriginallyLayered ?? false);
-                entry.LastAlpha = targetAlpha;
+                SetTargetAlpha(h, desired.Alpha, entry.OriginallyLayered ?? false);
+                applied = applied with { Alpha = desired.Alpha };
             }
-            // cloak 时目标不在当前桌面/已挂起：隐藏底板，否则会留下黑块（DWM 不会发事件）
-            if (backdropEnabled && !entry.Tracker.IsTargetCloaked)
+
+            // 2) 置顶：只在效果关闭/隐藏态维护原始置顶状态；显示态不动目标 Z 序
+            if (!desired.EffectOn && desired.Topmost != applied.Topmost)
             {
-                Win32Diag.Inc(ref Win32Diag.VRect);
-                var visibleRect = Native.GetVisibleWindowRect(h);
-                entry.Plate.AlignBehind(h, visibleRect);
+                SetTargetTopmost(h, desired.Topmost);
+                applied = applied with { Topmost = desired.Topmost };
             }
-            else entry.Plate.HidePlate();
+
+            // 3) 底板：期望显示则幂等对齐（内部做几何/圆角/Z 序的最小差异），否则幂等隐藏
+            if (desired.PlateVisible)
+                entry.Plate.EnsureBehind(h, rect);
+            else
+                entry.Plate.HidePlate();
+
+            entry.Applied = applied with { PlateVisible = desired.PlateVisible, EffectOn = desired.EffectOn };
         }
 
         /// <summary>取消目标窗口的置顶残留（TOPMOST 还原为普通 Z 序）。幂等。</summary>
@@ -189,7 +205,7 @@ namespace WindowTinter
             if (!entry.StateCaptured)
             {
                 // 捕获失败：退回旧逻辑（alpha 255 + 取消置顶）
-                if (entry.LastAlpha != 255) SetTargetAlpha(h, 255, entry.OriginallyLayered ?? false);
+                if (entry.Applied.Alpha != 255) SetTargetAlpha(h, 255, entry.OriginallyLayered ?? false);
                 SetTargetTopmost(h, false);
                 return;
             }

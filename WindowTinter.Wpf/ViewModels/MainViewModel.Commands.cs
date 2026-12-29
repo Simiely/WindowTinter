@@ -92,6 +92,7 @@ namespace WindowTinter.ViewModels
             _autoBindTimer?.Stop();
             _saveDebounceTimer?.Stop();
             _refreshTimer?.Stop();
+            try { _ticker.Stop(); _ticker.Dispose(); } catch { }
             try { _snapshotWorker?.Dispose(); } catch { }
             if (_winEventHook != IntPtr.Zero)
             {

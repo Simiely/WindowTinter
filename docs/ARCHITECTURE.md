@@ -25,33 +25,36 @@
 ## 3. 效果应用主线
 
 ```
-TargetTracker（WinEvent + 500ms 轮询）
-        │  (rect, visible)
+TargetTracker（WinEvent 事件驱动 + 全部目标共享的 500ms DispatcherTicker 兜底）
+        │  (rect, visible)，仅状态变化时触发（变更守卫）
         ▼
-MainViewModel.ApplyEntryEffect(entry, visible)   ← 唯一入口，异常只写 Debug，不冒到 UI 线程
+MainViewModel.ApplyEntryEffect(entry, visible)   ← 唯一入口，异常只记录，不冒到 UI 线程
         ▼
-MainViewModel.ApplyEntryEffectCore
-   ├─ 不可见 / 全局关 / 单卡停用 / 最小化抑制 → HidePlate + 还原 alpha/topmost
-   └─ 可见 → 差异计算 alpha（只有变化才 SetTargetAlpha）
-             ├─ 底板：BackdropBlackPlate 且非 cloak → Plate.AlignBehind(h, visibleRect)
-             └─ 否则 HidePlate
+EffectApplier.ApplyCore → 计算 TargetState（唯一期望状态）
+        ├─ effectOn=false / cloak / 背板关 / 背板隐藏 → TargetState.PlateVisible=false
+        └─ Sync(entry, desired)：与 TargetEntry.Applied 逐项比较，没变的分支零系统调用
+              ├─ Alpha 变化 → SetTargetAlpha（原本分层窗口记录 OriginallyLayered）
+              ├─ 效果关闭且 Topmost 变化 → SetTargetTopmost（还原原始置顶）
+              └─ 底板：PlateVisible → BlackPlate.EnsureBehind(h, visibleRect)；否则 HidePlate
 ```
 
 关键设计：
 
-- **唯一入口**：所有蒙版显隐都走 `ApplyEntryEffect`；`ApplyEntryEffect` 外层 `try/catch`，任何 Win32 失败只记录不抛。
-- **差异计算**：`TargetEntry.LastAlpha` 记录上次写入的 alpha，避免拖动滑块时高频调用系统 API。
+- **唯一入口**：所有蒙版显隐都走 `EffectApplier.Apply`；外层 `try/catch`，任何 Win32 失败只记录不抛。
+- **单一状态 + 差异应用（底座 1）**：`TargetState.Compute` 由开关/暗度/可见性/cloak 算出期望状态；`TargetEntry.Applied` 记录已落地的状态。alpha/topmost 值没变不落系统调用，避免拖动滑块与 WinEvent 自触发回环。
+- **单一驱动源（底座 2）**：`MainViewModel` 持有一个共享 `DispatcherTicker(500ms)` 供全部 `TargetTracker` 订阅（不再每目标一个定时器）；静止可见态每 tick 只查一次 `DWMWA_CLOAKED`（每目标 ≤2 次/秒），隐藏/最小化态只查可见性，恢复时才补全 cloak 与几何；完整查询只在状态变化时触发 `OnUpdate`。
+- **Z 序不变式**：底板几何/目标未变时用 `GetWindow(plate, GW_HWNDPREV) == target` 校验是否仍紧邻目标正下方，成立零 `SetWindowPos`，破坏才重排（`SWP_NOMOVE|SWP_NOSIZE`）；几何变化才 `SetWindowPos`（已显示时不带 `SWP_SHOWWINDOW`）。前台切换/REORDER/LOCATIONCHANGE 事件仍会触发 `RefreshForeground` / 刷新来校验与跟随。
 - **状态捕获**（`BindTarget` 时一次性）：`OriginalExStyle`、`OriginalLayered`（目标是否本来就是 `WS_EX_LAYERED`）、`OriginalAlpha`、`OriginalTopmost`；`RestoreTargetState` 只回滚本程序改动过的部分——原本分层的窗口还原其原始 alpha（例如 200），不粗暴写 255，也不强删 `WS_EX_LAYERED`。
-- **置顶**：绑定时若目标原本不是置顶，会清掉历史置顶残留（`SetWindowPos` 非 topmost）；原本置顶则保留。
-- **最小化**：`MINIMIZESTART` 事件立即隐藏底板并置 `MinimizeSuppressed`；恢复需「可见 + 非图标化 + 距抑制 ≥250ms」，另加 500ms 轮询兜底（防 DWM 动画期间漏事件）。
-- **虚拟桌面 / UWP 挂起**：`DwmGetWindowAttribute(DWMWA_CLOAKED)` 查询，cloak 时隐藏底板（cloak 不产生任何 WinEvent）。
+- **置顶**：效果关闭/隐藏态维护原始置顶状态（目标原本置顶则保留）；显示态不动目标 Z 序。
+- **最小化**：`MINIMIZESTART` 事件立即隐藏底板并置 `MinimizeSuppressed`；恢复需「可见 + 非图标化 + 距抑制 ≥250ms」，另加共享 500ms 轮询兜底（防 DWM 动画期间漏事件）。
+- **虚拟桌面 / UWP 挂起**：`DwmGetWindowAttribute(DWMWA_CLOAKED)` 查询，cloak 时隐藏底板（cloak 不产生任何 WinEvent）；查询失败时回退完整刷新校验（窗口可能已销毁）。
 
 ## 4. 黑底板（BlackPlate）
 
 - 纯 Win32 分层窗口：`CreateWindowExW(WS_POPUP, WS_EX_LAYERED | WS_EX_TOOLWINDOW)`，不置顶、不穿透。
 - 内容为纯黑位图 × alpha，`UpdateLayeredWindow` 提交，DWM 硬件合成；不参与 WPF 布局。
 - 圆角：`CreateRoundRectRgn` + `SetWindowRgn` 裁剪窗口形状，半径按目标窗口的 DIP 值换算。
-- 位置：`AlignBehind(h, visibleRect)` 对齐目标可见区域；目标最小化 / cloak / 不可见时 `HidePlate()`。
+- 位置：`EnsureBehind(h, visibleRect)` 对齐目标可见区域（幂等：几何/圆角/Z 序按最小差异落调用）；目标最小化 / cloak / 不可见时 `HidePlate()`。位图缓存键只有宽高——圆角走 `SetWindowRgn`，改圆角不重建位图；仅移动位置不重绘（`UpdateLayeredWindow` 只在首次显示或尺寸变化时调用）。
 - 吞掉 `WM_DPICHANGED`：底板尺寸全部用物理像素直控，窗口跨屏切换时不错位。
 
 ## 5. 主窗口圆角

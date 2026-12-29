@@ -49,6 +49,7 @@ namespace WindowTinter.ViewModels
         }
 
         // ── 定时器（WPF DispatcherTimer，UI 线程）──
+        private readonly DispatcherTicker _ticker = new DispatcherTicker(TimeSpan.FromMilliseconds(500)); // 全部目标共享的 500ms 兜底轮询（底座 2）
         private readonly DispatcherTimer _autoBindTimer;    // 3s 兜底重绑
         private readonly DispatcherTimer _saveDebounceTimer; // 200ms 滑块防抖写盘
 
@@ -85,6 +86,7 @@ namespace WindowTinter.ViewModels
 
             // 先建卡片 VM（占位态），再绑定——绑定成功时快照能立即落到卡片上
             RebuildTargetList();
+            _ticker.Start();
 
             // 启动绑定：按配置顺序全部尝试（批量，不逐次重建 UI）
             if (_settings.Enabled)
@@ -104,6 +106,9 @@ namespace WindowTinter.ViewModels
 
                 // 退避：有未连接目标时，前 30 秒按 3 秒扫；之后每 15 秒扫一次。
                 // 扫描要枚举全桌面顶层窗口，常驻运行时不值得每 3 秒全量跑。
+                // 全部目标已绑定：不枚举全桌面（底座 2：无未绑定目标不扫描）
+                if (_entries.Count >= _settings.Targets.Count) { _autoBindTicks = 0; return; }
+
                 _autoBindTicks++;
                 if (_autoBindTicks > 10 && _autoBindTicks % 5 != 0) return;
                 Win32Diag.Inc(ref Win32Diag.AutoBindScan);
@@ -138,8 +143,8 @@ namespace WindowTinter.ViewModels
         /// <summary>创建条目并挂载 OnUpdate——所有蒙版显示逻辑的唯一入口。</summary>
         private TargetEntry CreateEntry(TargetInfo info)
         {
-            // 500ms 兜底轮询（WinEvent 之外的后备：cloak / 动画过程中不发事件的情况）
-            var tracker = new TargetTracker(new DispatcherTicker(TimeSpan.FromMilliseconds(500)));
+            // 共享 500ms 兜底轮询（WinEvent 之外的后备：cloak / 动画过程中不发事件的情况）
+            var tracker = new TargetTracker(_ticker);
             var plate = new BlackPlate();
             var entry = new TargetEntry { Info = info, Tracker = tracker, Plate = plate };
             plate.CornerRadius = EffectiveCorner(info);
@@ -170,6 +175,7 @@ namespace WindowTinter.ViewModels
             var entry = CreateEntry(info);
             entry.Tracker.TargetHandle = h;
             EffectApplier.CaptureOriginalState(entry, h);
+            entry.Applied = TargetState.Initial(entry.StateCaptured && entry.OriginalTopmost);
             _entries.Add(entry);
             UpdateBoundHandles();
             entry.Tracker.RefreshNow();

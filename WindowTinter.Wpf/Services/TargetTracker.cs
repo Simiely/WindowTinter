@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
@@ -7,74 +7,122 @@ using System.Text;
 namespace WindowTinter
 {
     /// <summary>
-    /// 跟踪目标窗口的位置和可见性，通过 WinEvent + 500ms 兜底轮询驱动。
-    /// 原型 B：每次轮询都触发 OnUpdate（不做变更守卫）——让下游有机会做 Z 序不变式校验与重插。
-    /// 轮询源由外部注入（<see cref="ITicker"/>），Tracker 本身不依赖 Dispatcher，可在无 UI 线程的场景测试。
+    /// 跟踪目标窗口的位置和可见性：WinEvent 事件驱动 + 共享 500ms 兜底轮询（底座 2：单一驱动源）。
+    /// 轮询源由外部注入（<see cref="ITicker"/>）并在多个目标间共享，Tracker 不依赖 Dispatcher，可在无 UI 线程的场景测试。
+    /// 轮询策略：
+    /// - 静止可见态（含 cloak）：每 tick 只查一次 DwmGetWindowAttribute(CLOAKED)（≤2 次/秒），状态没变零通知；
+    /// - 隐藏/最小化态：只查可见性，恢复后才补全 cloak/几何；
+    /// - 其余情况（初始化/恢复）：完整查询，仅在状态确实变化时触发 OnUpdate（变更守卫）。
     /// </summary>
     internal class TargetTracker : IDisposable
     {
         public IntPtr TargetHandle { get; set; } = IntPtr.Zero;
 
-        /// <summary>目标窗口状态（潜在）变化时触发：RECT（屏幕坐标）、是否可见。下游自行做差异判断。</summary>
+        /// <summary>目标窗口状态变化时触发：RECT（屏幕坐标）、是否可见。下游自行做差异判断。</summary>
         public event Action<Native.RECT, bool> OnUpdate;
 
         private readonly ITicker _ticker;
 
-        // 最近一次已知状态（供 RefreshForeground 复用）
+        // 最近一次已知状态（变更守卫 + RefreshForeground 复用）
         private bool _hasLast;
         private Native.RECT _lastRect;
         private bool _lastVisible;
 
-        /// <summary>最近一次 500ms 轮询得到的 DWM cloak 状态（cloak 无 WinEvent，只能轮询）。</summary>
+        /// <summary>最近一次查询得到的 DWM cloak 状态（cloak 无 WinEvent，只能轮询）。</summary>
         public bool IsTargetCloaked { get; private set; }
 
         public TargetTracker(ITicker ticker)
         {
             _ticker = ticker;
-            _ticker.Tick += Refresh;
-            _ticker.Start();
+            _ticker.Tick += OnTick;
         }
 
         public void RefreshNow() => Refresh();
 
+        private void OnTick()
+        {
+            Win32Diag.Inc(ref Win32Diag.Ticks);
+            if (TargetHandle == IntPtr.Zero) return;
+
+            // 已处于可见态（含 cloaked）：几何/可见性变化都有 WinEvent，无事件可依赖的只有 cloak，
+            // 因此稳定态每 tick 只打 1 次 DwmGetWindowAttribute；查询失败（可能已销毁）才走完整校验。
+            if (_hasLast && _lastVisible)
+            {
+                Win32Diag.Inc(ref Win32Diag.Fast);
+                Win32Diag.Inc(ref Win32Diag.Cloak);
+                if (!Native.TryIsCloaked(TargetHandle, out bool cloaked)) { Refresh(); return; }
+                if (cloaked == IsTargetCloaked) return;
+                if (cloaked)
+                {
+                    IsTargetCloaked = true;
+                    Win32Diag.Inc(ref Win32Diag.Updates);
+                    OnUpdate?.Invoke(_lastRect, _lastVisible);
+                    return;
+                }
+                Refresh(); // 取消 cloak：完整查询拿最新几何后通知
+                return;
+            }
+
+            // 隐藏/最小化目标：只查可见性，跳过 cloak 与几何全量查询；恢复后下一轮补全
+            if (_hasLast && !_lastVisible)
+            {
+                Win32Diag.Inc(ref Win32Diag.Hidden);
+                Win32Diag.Inc(ref Win32Diag.Vis);
+                if (!Native.IsWindowVisible(TargetHandle)) return;
+                Win32Diag.Inc(ref Win32Diag.Iconic);
+                if (Native.IsIconic(TargetHandle)) return;
+                Refresh();
+                return;
+            }
+
+            Refresh();
+        }
+
         private void Refresh()
         {
             Win32Diag.Inc(ref Win32Diag.Full);
+            Win32Diag.Inc(ref Win32Diag.IsWindow);
             if (TargetHandle == IntPtr.Zero || !Native.IsWindow(TargetHandle))
             {
-                Win32Diag.Inc(ref Win32Diag.IsWindow);
-                if (_hasLast) { _hasLast = false; IsTargetCloaked = false; Win32Diag.Inc(ref Win32Diag.Updates); OnUpdate?.Invoke(default, false); }
+                if (_hasLast)
+                {
+                    _hasLast = false; IsTargetCloaked = false; _lastVisible = false;
+                    Win32Diag.Inc(ref Win32Diag.Updates);
+                    OnUpdate?.Invoke(default, false);
+                }
                 return;
             }
-            Win32Diag.Inc(ref Win32Diag.IsWindow);
 
-            // cloak（切虚拟桌面/UWP 挂起）不产生 WinEvent，与最小化共用这一次 500ms 轮询
-            IsTargetCloaked = Native.IsCloaked(TargetHandle);
             Win32Diag.Inc(ref Win32Diag.Cloak);
-            bool visible = Native.IsWindowVisible(TargetHandle);
+            bool cloaked = Native.IsCloaked(TargetHandle);
             Win32Diag.Inc(ref Win32Diag.Vis);
+            bool visible = Native.IsWindowVisible(TargetHandle);
             if (visible)
             {
-                visible = !Native.IsIconic(TargetHandle);
                 Win32Diag.Inc(ref Win32Diag.Iconic);
+                visible = !Native.IsIconic(TargetHandle);
             }
-            bool gotRect = Native.GetWindowRect(TargetHandle, out Native.RECT r);
             Win32Diag.Inc(ref Win32Diag.Rect);
-            if (!gotRect)
+            if (!Native.GetWindowRect(TargetHandle, out Native.RECT r))
                 return; // 窗口已销毁，跳过
 
-            // 原型 B：不再用 changed 守卫短路——每次轮询都发 OnUpdate，
-            // 由 ApplyEntryEffect / AlignBehind 内部做 alpha / 几何 / Z 序的差异与校验。
+            // 变更守卫：状态确实变化才通知下游（下游无需为未变化状态重复落系统调用）
+            bool changed = !_hasLast || visible != _lastVisible || cloaked != IsTargetCloaked
+                || r.Left != _lastRect.Left || r.Top != _lastRect.Top
+                || r.Right != _lastRect.Right || r.Bottom != _lastRect.Bottom;
+            IsTargetCloaked = cloaked;
             (_lastRect, _lastVisible, _hasLast) = (r, visible, true);
+            if (!changed) return;
             Win32Diag.Inc(ref Win32Diag.Updates);
             OnUpdate?.Invoke(r, visible);
         }
 
-        /// <summary>前台切换专用：强制触发 OnUpdate（复用最近已知状态）。</summary>
+        /// <summary>前台切换 / 设置变更专用：强制触发 OnUpdate（复用最近已知状态，供下游做 Z 序校验与效果重算）。</summary>
         public void RefreshForeground()
         {
-            if (TargetHandle == IntPtr.Zero || !Native.IsWindow(TargetHandle)) return;
+            if (TargetHandle == IntPtr.Zero) return;
             Win32Diag.Inc(ref Win32Diag.IsWindow);
+            if (!Native.IsWindow(TargetHandle)) return;
             if (!_hasLast) { Refresh(); return; }
             Win32Diag.Inc(ref Win32Diag.Updates);
             OnUpdate?.Invoke(_lastRect, _lastVisible);
@@ -207,12 +255,9 @@ namespace WindowTinter
 
         public void Dispose()
         {
-            _ticker.Tick -= Refresh;
-            _ticker.Stop();
-            _ticker.Dispose();
+            // 驱动源由 MainViewModel 共享持有：这里只退订，不 Stop/Dispose 共享 ticker
+            _ticker.Tick -= OnTick;
             OnUpdate = null;
         }
     }
 }
-
-

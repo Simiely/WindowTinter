@@ -63,6 +63,12 @@ namespace WindowTinter
         [DllImport("user32.dll")]
         public static extern IntPtr GetForegroundWindow();
 
+        // Z 序校验：取 _hwnd 的前一个窗口（GW_HWNDPREV），用于验证底板是否仍紧邻目标正下方
+        public const uint GW_HWNDPREV = 3;
+
+        [DllImport("user32.dll")]
+        public static extern IntPtr GetWindow(IntPtr hWnd, uint uCmd);
+
         // ---- user32锛氬嚑浣?/ 鏍峰紡 ----
         [DllImport("user32.dll")]
         public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);

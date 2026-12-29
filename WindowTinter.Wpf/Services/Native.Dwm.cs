@@ -32,8 +32,20 @@ namespace WindowTinter
         /// </summary>
         public static bool IsCloaked(IntPtr hwnd)
         {
+            return TryIsCloaked(hwnd, out bool cloaked) && cloaked;
+        }
+
+        /// <summary>查询 cloak；DwmGetWindowAttribute 失败返回 false（调用方需走完整校验，例如窗口已销毁）。</summary>
+        public static bool TryIsCloaked(IntPtr hwnd, out bool cloaked)
+        {
             int v = 0;
-            return DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, out v, 4) == 0 && v != 0;
+            if (DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, out v, 4) == 0)
+            {
+                cloaked = v != 0;
+                return true;
+            }
+            cloaked = false;
+            return false;
         }
 
         /// <summary>鍙栫湡瀹炲彲瑙佺煩褰紙鎺掗櫎 DWM 闃村奖锛夛紝澶辫触鏃跺洖閫€ GetWindowRect銆?/summary>

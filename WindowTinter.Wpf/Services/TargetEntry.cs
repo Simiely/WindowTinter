@@ -8,7 +8,7 @@ namespace WindowTinter
         public TargetInfo Info;
         public TargetTracker Tracker;
         public BlackPlate Plate;
-        public byte LastAlpha = 255;          // 最近一次应用到目标窗口的 alpha（差异计算用）
+        public TargetState Applied;           // 已实际落到系统上的效果状态（差异应用用，唯一事实来源）
         public bool? OriginallyLayered;       // 目标窗口原生是否 WS_EX_LAYERED（首次置透明前记录，用于还原时决定是否可移除该样式）
 
         // ── 绑定前捕获的原始状态（释放/退出时按原值还原，而不是写死 255 / NOTOPMOST）──
