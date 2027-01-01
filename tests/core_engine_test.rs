@@ -331,3 +331,72 @@ fn save_failure_emits_rate_limited_status_notice() {
     let _ = std::fs::remove_file(&fake_parent);
     let _ = std::fs::remove_dir_all(&dir);
 }
+#[test]
+fn manual_refresh_binds_unbound_even_when_global_paused_and_delivers_thumbs() {
+    let cfg: PathBuf = std::env::temp_dir().join(format!("wt_manual_refresh_{}.json", std::process::id()));
+    let _ = std::fs::remove_file(&cfg);
+    let host_tx = spawn_window_host();
+    let thumbs = Arc::new(AtomicUsize::new(0));
+    let thumbs_cb = thumbs.clone();
+    let mut engine = EffectEngine::create(EngineOptions {
+        config_path: Some(cfg.clone()),
+        silent_startup: true,
+        install_win_event: false,
+        start_timers: false,
+        listener: Some(Box::new(move |ev| {
+            if let EngineEvent::Thumbnail { .. } = ev {
+                thumbs_cb.fetch_add(1, Ordering::Relaxed);
+            }
+        })),
+    });
+
+    // 先建窗口加入目标再销毁 → 目标变成「未连接」配置
+    let (tx1, rx1) = mpsc::sync_channel(1);
+    host_tx.send(WinCmd::Create { title: "ManualRefreshRebindWnd".into(), layered: false, alpha: 255, reply: tx1 }).unwrap();
+    let h1_val = rx1.recv_timeout(Duration::from_secs(5)).expect("create h1");
+    let h1 = HWND(h1_val as *mut core::ffi::c_void);
+    engine.pump_for(Duration::from_millis(150));
+    let idx = engine.add_target_from_hwnd(h1).expect("add target h1");
+    let _ = unsafe { PostMessageW(h1, WM_CLOSE, WPARAM(0), LPARAM(0)) };
+    let t0 = std::time::Instant::now();
+    while t0.elapsed() < Duration::from_secs(3) {
+        engine.tick_now();
+        engine.pump_for(Duration::from_millis(50));
+        if !engine.targets()[idx].bound { break; }
+    }
+    assert!(!engine.targets()[idx].bound, "closed window must become unbound");
+
+    // 新建同名窗口，但保持自动定时器关闭且全局压暗暂停：旧刷新逻辑只会刷已绑定目标、完全不重连
+    let (tx2, rx2) = mpsc::sync_channel(1);
+    host_tx.send(WinCmd::Create { title: "ManualRefreshRebindWnd".into(), layered: false, alpha: 255, reply: tx2 }).unwrap();
+    let h2_val = rx2.recv_timeout(Duration::from_secs(5)).expect("create h2");
+    let h2 = HWND(h2_val as *mut core::ffi::c_void);
+    engine.pump_for(Duration::from_millis(150));
+    engine.set_global_enabled(false);
+    assert!(!engine.targets()[idx].bound);
+
+    let sum = engine.manual_refresh();
+    assert_eq!(sum.bound, 1, "manual_refresh should reconnect unbound target even when global dim paused");
+    assert_eq!(sum.newly_bound, 1);
+    assert_eq!(sum.unbound, 0);
+    assert_eq!(sum.queued_snapshots, 1);
+    assert_eq!(engine.targets()[idx].hwnd, h2.0 as isize);
+
+    // 连续立即再点一次：不得 panic，且在途抓图应合并补抓而不是报错
+    let sum2 = engine.manual_refresh();
+    assert_eq!(sum2.unbound, 0);
+
+    engine.pump_for(Duration::from_millis(1500));
+    assert!(thumbs.load(Ordering::Relaxed) > 0, "manual refresh should deliver fresh thumbnails");
+    // 全局暂停期间手动重连只恢复/对齐状态，不得偷偷压暗窗口
+    assert!(!layered_alpha(h2).0 && layered_alpha(h2).1 == 255, "manual refresh must not dim when global paused");
+
+    // 无目标时统计为 0
+    engine.shutdown();
+    drop(engine);
+
+    // 清理窗口线程
+    let _ = host_tx.send(WinCmd::Quit);
+    let _ = unsafe { PostMessageW(h2, WM_CLOSE, WPARAM(0), LPARAM(0)) };
+    let _ = std::fs::remove_file(&cfg);
+}

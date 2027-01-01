@@ -46,6 +46,8 @@ struct WorkerState {
     pending: HashMap<isize, (u64, u64)>,
     current: Option<(u64, isize, u64)>,
     cooldown_until: HashMap<isize, u64>,
+    /// 用户手动刷新时该 hwnd 正在抓图：当前任务完成后补抓一次最新画面，避免刷新请求被静默丢弃
+    dirty_after_current: HashSet<isize>,
     done: HashSet<u64>,
     expired: HashSet<u64>,
 }
@@ -56,7 +58,7 @@ pub struct SnapshotWorker {
     results: Arc<Mutex<Vec<SnapshotResult>>>,
     main_hwnd: HWND,
     stop: Arc<AtomicBool>,
-    next_id: AtomicU64,
+    next_id: Arc<AtomicU64>,
     threads: Vec<std::thread::JoinHandle<()>>,
 }
 
@@ -66,10 +68,13 @@ impl SnapshotWorker {
         let state = Arc::new(Mutex::new(WorkerState::default()));
         let results = Arc::new(Mutex::new(Vec::new()));
         let stop = Arc::new(AtomicBool::new(false));
+        let next_id = Arc::new(AtomicU64::new(1));
 
         let worker_state = state.clone();
         let worker_results = results.clone();
         let worker_stop = stop.clone();
+        let tx_worker = tx.clone();
+        let next_id_worker = next_id.clone();
         let main_hwnd_val = main_hwnd.0 as isize;
         let worker = std::thread::spawn(move || {
             while !worker_stop.load(Ordering::Relaxed) {
@@ -100,6 +105,21 @@ impl SnapshotWorker {
                     let _ = unsafe { PostMessageW(hwnd_from_val(main_hwnd_val), WM_APP_SNAPSHOT_RESULT, wp(0), lp(0)) };
                 }
                 st.cooldown_until.remove(&job.hwnd);
+                if st.dirty_after_current.remove(&job.hwnd) {
+                    let id = next_id_worker.fetch_add(1, Ordering::Relaxed);
+                    let now = now_ms();
+                    st.pending.insert(job.hwnd, (id, now));
+                    let req = Request {
+                        id,
+                        hwnd: job.hwnd,
+                        max_w: job.max_w.max(136),
+                        max_h: job.max_h.max(80),
+                        enqueued_ms: now,
+                    };
+                    if tx_worker.try_send(req).is_err() {
+                        st.pending.remove(&job.hwnd);
+                    }
+                }
             }
         });
 
@@ -156,12 +176,21 @@ impl SnapshotWorker {
             results,
             main_hwnd,
             stop,
-            next_id: AtomicU64::new(1),
+            next_id,
             threads: vec![worker, watchdog],
         }
     }
 
     pub fn try_queue(&self, hwnd: HWND) -> bool {
+        self.enqueue(hwnd, 128, 76, false)
+    }
+
+    /// 用户主动点击「刷新」：忽略超时冷却，抓 2 倍尺寸高清缩略图；若正在抓图中则登记补抓。
+    pub fn request_fresh(&self, hwnd: HWND) -> bool {
+        self.enqueue(hwnd, 136, 80, true)
+    }
+
+    fn enqueue(&self, hwnd: HWND, max_w: i32, max_h: i32, force: bool) -> bool {
         if hwnd == NULL_HWND {
             return false;
         }
@@ -169,24 +198,30 @@ impl SnapshotWorker {
         let key = hwnd.0 as isize;
         {
             let mut st = self.state.lock().unwrap();
-            if let Some(&until) = st.cooldown_until.get(&key) {
+            if force {
+                st.cooldown_until.remove(&key);
+            } else if let Some(&until) = st.cooldown_until.get(&key) {
                 if now < until {
                     return false;
                 }
                 st.cooldown_until.remove(&key);
             }
-            if st.pending.contains_key(&key)
-                || st.current.map(|(_, k, _)| k == key).unwrap_or(false)
-            {
-                return false;
+            if st.pending.contains_key(&key) {
+                return true;
+            }
+            if st.current.map(|(_, k, _)| k == key).unwrap_or(false) {
+                if force {
+                    st.dirty_after_current.insert(key);
+                }
+                return true;
             }
             let id = self.next_id.fetch_add(1, Ordering::Relaxed);
             st.pending.insert(key, (id, now));
             let req = Request {
                 id,
                 hwnd: key,
-                max_w: 64,
-                max_h: 36,
+                max_w,
+                max_h,
                 enqueued_ms: now,
             };
             if self.tx.try_send(req).is_err() {
@@ -227,7 +262,7 @@ fn now_ms() -> u64 {
 
 /// PrintWindow 抓图 → 空白检测 → 缩放到 maxW×maxH 内，返回 BGRA 位图
 pub fn capture(hwnd: HWND, max_w: i32, max_h: i32) -> Option<SnapshotImage> {
-    if hwnd == NULL_HWND || !crate::win32::is_window(hwnd) {
+    if hwnd == NULL_HWND || !crate::win32::is_window(hwnd) || window::is_iconic(hwnd) {
         return None;
     }
     let r = window::get_window_rect(hwnd)?;
@@ -264,6 +299,9 @@ pub fn capture(hwnd: HWND, max_w: i32, max_h: i32) -> Option<SnapshotImage> {
     let blank = ok && is_blank(src_dc, w, h);
     if ok && !blank {
         layered::select_object(dst_dc, windows::Win32::Graphics::Gdi::HGDIOBJ(dst_bmp.0));
+        // HALFTONE 半色调缩放：默认 BLACKONWHITE 缩略图会丢像素产生锯齿杂点
+        let _ = unsafe { SetStretchBltMode(dst_dc, HALFTONE) };
+        let _ = unsafe { SetBrushOrgEx(dst_dc, 0, 0, None) };
         layered::stretch_blt(dst_dc, 0, 0, tw, th, src_dc, 0, 0, w, h);
     }
     let image = if ok && !blank {

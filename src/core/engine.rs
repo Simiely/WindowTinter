@@ -115,6 +115,15 @@ pub struct EngineSummary {
     pub backdrop_enabled: bool,
 }
 
+/// 手动点击「刷新」后的真实结果统计（供 UI 给出准确提示，不虚报成功）
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ManualRefreshSummary {
+    pub bound: usize,
+    pub newly_bound: usize,
+    pub unbound: usize,
+    pub queued_snapshots: usize,
+}
+
 pub struct EngineOptions {
     pub config_path: Option<PathBuf>,
     pub silent_startup: bool,
@@ -848,6 +857,61 @@ impl EffectEngine {
         self.emit(EngineEvent::TargetsChanged);
     }
 
+    /// 手动刷新：清理失效句柄 → 立即重扫所有未连接目标（不受全局暂停开关阻断连接与预览）→
+    /// 同步已连接窗口几何与效果 → 强制入队高清缩略图。返回真实统计供界面提示。
+    pub fn manual_refresh(&mut self) -> ManualRefreshSummary {
+        let n = self.settings.targets.len().min(self.entries.len());
+        let mut stale: Vec<usize> = Vec::new();
+        for i in 0..n {
+            let h = self.entries[i].tracker.target_handle;
+            if h != NULL_HWND && !crate::win32::is_window(h) {
+                stale.push(i);
+            }
+        }
+        for i in stale {
+            self.unbind_index(i, "manual-refresh-stale");
+        }
+
+        let mut newly_bound = 0usize;
+        for i in 0..n {
+            let h = self.entries[i].tracker.target_handle;
+            let is_bound = h != NULL_HWND && crate::win32::is_window(h);
+            if !is_bound && self.try_bind_index(i) {
+                newly_bound += 1;
+            }
+        }
+
+        let mut queued_snapshots = 0usize;
+        for i in 0..n {
+            let h = self.entries[i].tracker.target_handle;
+            if h == NULL_HWND || !crate::win32::is_window(h) {
+                continue;
+            }
+            self.entries[i].tracker.refresh_now();
+            self.apply_index(i);
+            if crate::win32::is_window(h) && !window::is_iconic(h) && self.snapshot_worker.request_fresh(h) {
+                queued_snapshots += 1;
+            }
+        }
+
+        self.emit(EngineEvent::TargetsChanged);
+        let bound = self
+            .entries
+            .iter()
+            .take(n)
+            .filter(|e| {
+                let h = e.tracker.target_handle;
+                h != NULL_HWND && crate::win32::is_window(h)
+            })
+            .count();
+        ManualRefreshSummary {
+            bound,
+            newly_bound,
+            unbound: self.settings.targets.len().saturating_sub(bound),
+            queued_snapshots,
+        }
+    }
+
     // ── 退出清理 ──
 
     pub fn shutdown(&mut self) {
@@ -938,7 +1002,7 @@ impl EffectEngine {
     }
 
     fn try_bind_index(&mut self, idx: usize) -> bool {
-        if idx >= self.settings.targets.len() || self.entries[idx].tracker.target_handle != NULL_HWND {
+        if idx >= self.settings.targets.len() || idx >= self.entries.len() || self.entries[idx].tracker.target_handle != NULL_HWND {
             if idx < self.entries.len() {
                 let h = self.entries[idx].tracker.target_handle;
                 if h != NULL_HWND && crate::win32::is_window(h) {

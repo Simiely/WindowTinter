@@ -46,9 +46,13 @@ pub const WM_APP_NUI_UPDATE: u32 = 0x8000 + 53;
 
 const TIMER_PICKER: usize = 301;
 const TIMER_IDLE_POLL: usize = 302;
+const TIMER_REFRESH_ANIM: usize = 303;
 const HOTKEY_GLOBAL: i32 = 1;
 
-pub const PANEL_W_DIP: i32 = 385;
+/// 默认面板宽度（DIP）：用户指定 376
+pub const PANEL_W_DIP: i32 = 376;
+/// 手动刷新按钮旋转反馈时长（ms）
+pub const REFRESH_SPIN_MS: u64 = 650;
 pub const DEF_H_DIP: i32 = 720;
 pub const MIN_W_DIP: i32 = 360;
 pub const MIN_H_DIP: i32 = 500;
@@ -193,6 +197,8 @@ pub struct NativeApp {
     pub checking_update: bool,
     /// Win10 无 DWM 圆角时的 SetWindowRgn 回退：尺寸变化后需按新尺寸重算圆角区域
     pub region_round_fallback: bool,
+    /// 最近一次手动点击刷新的时间：驱动刷新图标旋转动效与按钮高亮
+    pub last_refresh_at: Option<Instant>,
 }
 
 /// 与 `nc_hit_test` 共用的边缘命中判据（6 DIP 边框），避免光标与命中测试两套阈值分叉
@@ -422,6 +428,7 @@ pub fn run_native(config_path: Option<PathBuf>, mutex_name: &str, start_hidden: 
         hotkey_registered: false,
         checking_update: false,
         region_round_fallback: !corners_ok,
+        last_refresh_at: None,
     });
     APP_PTR.with(|c| c.set(&mut *app as *mut NativeApp));
     let hotkey_ok = unsafe { RegisterHotKey(hwnd, HOTKEY_GLOBAL, MOD_ALT | MOD_NOREPEAT, VK_D.0 as u32) }.is_ok();
@@ -529,6 +536,7 @@ impl NativeApp {
         self.engine.shutdown();
         window::kill_timer(self.hwnd, TIMER_IDLE_POLL);
         window::kill_timer(self.hwnd, TIMER_PICKER);
+        window::kill_timer(self.hwnd, TIMER_REFRESH_ANIM);
         unsafe {
             let _ = UnregisterHotKey(self.hwnd, HOTKEY_GLOBAL);
         }
@@ -945,9 +953,24 @@ impl NativeApp {
             }
             Action::Pick => self.start_picker(),
             Action::RefreshShots => {
-                self.engine.refresh_bound_targets();
-                self.engine.request_snapshots();
-                self.set_notice("已刷新目标几何与缩略图".into());
+                let sum = self.engine.manual_refresh();
+                self.last_refresh_at = Some(Instant::now());
+                if self.hwnd != NULL_HWND {
+                    window::set_timer(self.hwnd, TIMER_REFRESH_ANIM, 33);
+                }
+                let msg = if sum.bound == 0 && sum.unbound == 0 {
+                    "暂无目标可刷新，请先拾取窗口".to_string()
+                } else if sum.unbound == 0 {
+                    if sum.newly_bound > 0 {
+                        format!("新连上 {} 个窗口，已全部刷新", sum.newly_bound)
+                    } else {
+                        format!("已刷新 {} 个目标的画面与位置", sum.bound)
+                    }
+                } else {
+                    format!("已刷新 {} 个 · {} 个未连接", sum.bound, sum.unbound)
+                };
+                self.set_notice(msg);
+                window::invalidate_rect(self.hwnd);
             }
             Action::Filter(f) => { self.filter = f; self.list_scroll = 0; }
             Action::ToggleSearch => {
@@ -1529,6 +1552,16 @@ impl NativeApp {
                             window::invalidate_rect(hwnd);
                         }
                     }
+                    TIMER_REFRESH_ANIM => {
+                        let done = self
+                            .last_refresh_at
+                            .map(|t| t.elapsed() >= Duration::from_millis(REFRESH_SPIN_MS))
+                            .unwrap_or(true);
+                        if done {
+                            window::kill_timer(hwnd, TIMER_REFRESH_ANIM);
+                        }
+                        window::invalidate_rect(hwnd);
+                    }
                     _ => {}
                 }
                 return LRESULT(0);
@@ -1630,11 +1663,21 @@ mod cursor_mapping_tests {
 
     #[test]
     fn border_hit_shared_threshold_keeps_inside_arrow() {
-        // 385x720 窗口，96 DPI 下 6px 边框：中心与靠近边缘内侧均不得误判为边框
-        assert_eq!(border_hit_ht(190, 300, 385, 720, 96), None);
-        assert_eq!(border_hit_ht(6, 300, 385, 720, 96), None);
-        assert_eq!(border_hit_ht(5, 300, 385, 720, 96), Some(HTLEFT));
-        assert_eq!(border_hit_ht(379, 300, 385, 720, 96), Some(HTRIGHT));
-        assert_eq!(border_hit_ht(0, 0, 385, 720, 96), Some(HTTOPLEFT));
+        // 376x720 默认宽度窗口，96 DPI 下 6px 边框：中心与靠近边缘内侧均不得误判为边框
+        assert_eq!(border_hit_ht(188, 300, 376, 720, 96), None);
+        assert_eq!(border_hit_ht(6, 300, 376, 720, 96), None);
+        assert_eq!(border_hit_ht(5, 300, 376, 720, 96), Some(HTLEFT));
+        assert_eq!(border_hit_ht(370, 300, 376, 720, 96), Some(HTRIGHT));
+        assert_eq!(border_hit_ht(0, 0, 376, 720, 96), Some(HTTOPLEFT));
+    }
+
+    #[test]
+    fn default_panel_width_is_376_dip_and_fits_toolbar() {
+        assert_eq!(PANEL_W_DIP, 376);
+        assert!(PANEL_W_DIP >= MIN_W_DIP);
+        // 默认宽度下右侧 92 DIP 刷新按钮 + 左右 14 DIP 边距后，主拾取按钮仍有充足宽度
+        let r_ref_w = 92;
+        let r_pick_w = PANEL_W_DIP - 14 - (r_ref_w + 8 + 14);
+        assert!(r_pick_w >= 240, "pick button width too small: {r_pick_w}");
     }
 }

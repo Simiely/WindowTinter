@@ -600,7 +600,7 @@ mod tests {
                 if mode == "E_old_pid_alive" { std::process::id() } else { 999999 },
                 new_bytes.len(),
                 if mode == "A_bad_sha" || mode == "D_stale_bak_pre_swap_fail" { &zero_sha } else { &good_sha },
-                "8.1.5",
+                "8.1.6",
             );
             if mode == "B_partial_target" {
                 // 注入「原子替换已完成但后续步骤抛错、$target 存在但已损坏」的故障，验证 catch 强制从 .bak 覆盖回滚

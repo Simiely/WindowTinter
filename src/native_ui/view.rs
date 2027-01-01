@@ -59,31 +59,6 @@ fn mini_tag(ctx: &mut RenderContext, left_x: i32, center_y: i32, text: &str, fg:
     r.right
 }
 
-fn draw_refresh_icon(ctx: &mut RenderContext, cx: i32, cy: i32, rad: i32, color: u32) {
-    let rf = rad as f32;
-    let mut pts = Vec::new();
-    // 从约 -50° 扫到 230°（留出右上角缺口）
-    for i in 0..=20 {
-        let deg = -50.0 + (280.0 * i as f32) / 20.0;
-        let a = deg * std::f32::consts::PI / 180.0;
-        pts.push(((cx as f32 + a.cos() * rf).round() as i32, (cy as f32 + a.sin() * rf).round() as i32));
-    }
-    ctx.polyline(&pts, color, 1.7);
-    // 缺口处箭头
-    let a_end = 230f32 * std::f32::consts::PI / 180.0;
-    let ex = cx as f32 + a_end.cos() * rf;
-    let ey = cy as f32 + a_end.sin() * rf;
-    ctx.polyline(
-        &[
-            ((ex - rf * 0.35).round() as i32, (ey - rf * 0.05).round() as i32),
-            (ex.round() as i32, ey.round() as i32),
-            ((ex + rf * 0.2).round() as i32, (ey + rf * 0.3).round() as i32),
-        ],
-        color,
-        1.7,
-    );
-}
-
 fn draw_back_icon(ctx: &mut RenderContext, cx: i32, cy: i32, color: u32) {
     let s = ctx.px(6);
     ctx.line(cx - s, cy, cx + s, cy, color, 1.7, 1.0);
@@ -324,14 +299,50 @@ impl NativeApp {
         // ── 拾取主按钮 + 刷新按钮 ──
         let pick_top = gs_bot + self.render.px(10);
         let pick_h = self.render.px(36);
-        let r_ref = rect(w - self.render.px(50), pick_top, w - self.render.px(14), pick_top + pick_h);
+        let ref_w = self.render.px(92);
+        let r_ref = rect(w - self.render.px(14) - ref_w, pick_top, w - self.render.px(14), pick_top + pick_h);
         let r_pick = rect(self.render.px(14), pick_top, r_ref.left - self.render.px(8), pick_top + pick_h);
         // 圆角统一为 10px 与主按钮呼应
         let pr_10 = self.render.px(10);
-        self.render.fill_round(r_ref, pr_10 as f32, if inside(hp, r_ref) { t::CARD_HOVER } else { t::SURFACE }, 1.0);
-        self.render.stroke_round(r_ref, pr_10 as f32, t::LINE, 1, 1.0);
-        let pr_7 = self.render.px(7);
-        draw_refresh_icon(&mut self.render, r_ref.left + r_ref.width() / 2, r_ref.top + r_ref.height() / 2, pr_7, t::TEXT2);
+        let hov_ref = inside(hp, r_ref);
+        let spin_t = self
+            .last_refresh_at
+            .map(|t| t.elapsed().as_millis() as f32 / super::state::REFRESH_SPIN_MS as f32)
+            .filter(|p| *p < 1.0);
+        let spin_angle = spin_t
+            .map(|p| {
+                let e = if p < 0.5 { 2.0 * p * p } else { 1.0 - (-2.0 * p + 2.0).powi(2) / 2.0 };
+                e * std::f32::consts::TAU
+            })
+            .unwrap_or(0.0);
+        let ref_bg = if spin_t.is_some() { t::ACCENT_SOFT } else if hov_ref { t::CARD_HOVER } else { t::SURFACE };
+        let ref_border = if spin_t.is_some() || hov_ref { t::ACCENT } else { t::LINE };
+        let ref_fg = if spin_t.is_some() || hov_ref { t::ACCENT_TEXT } else { t::TEXT1 };
+        self.render.fill_round(r_ref, pr_10 as f32, ref_bg, 1.0);
+        self.render.stroke_round(r_ref, pr_10 as f32, ref_border, 1, 1.0);
+        let icon_box = self.render.px(15);
+        let ref_gap = self.render.px(6);
+        let ref_lw = self.render.measure("刷新", TextStyle::BODY_MED);
+        let ref_group_w = icon_box + ref_gap + ref_lw;
+        let ref_gx = r_ref.left + (r_ref.width() - ref_group_w) / 2;
+        let ref_cy = r_ref.top + r_ref.height() / 2;
+        let ref_box_px = self.render.px_f(15.0);
+        let ref_sw = ref_box_px * (1.95 / 24.0);
+        self.render.draw_refresh_glyph(
+            (ref_gx + icon_box / 2) as f32,
+            ref_cy as f32,
+            ref_box_px,
+            spin_angle,
+            ref_fg,
+            ref_sw,
+        );
+        self.render.text(
+            rect(ref_gx + icon_box + ref_gap, r_ref.top, r_ref.right, r_ref.bottom),
+            "刷新",
+            TextStyle::BODY_MED,
+            ref_fg,
+            HAlign::Left,
+        );
         self.hits.push(Hit { rect: r_ref, kind: HitKind::Button(Action::RefreshShots) });
 
         let pr_10 = self.render.px(10);

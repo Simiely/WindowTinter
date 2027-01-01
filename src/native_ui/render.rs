@@ -325,6 +325,87 @@ impl RenderContext {
         }
     }
 
+    /// Lucide/Feather `refresh-cw` 双弧双弯头刷新图标（D2D 矢量路径 + 圆头/圆角描边）。
+    /// box_px 为 24×24 viewBox 映射后的边长（物理像素），支持绕圆心旋转 angle 弧度。
+    pub fn draw_refresh_glyph(&mut self, cx: f32, cy: f32, box_px: f32, angle: f32, color: u32, width: f32) {
+        use windows::core::Interface;
+        if box_px <= 0.0 {
+            return;
+        }
+        let Ok(geom) = (unsafe { self.d2d.CreatePathGeometry() }) else { return };
+        let Ok(sink) = (unsafe { geom.Open() }) else { return };
+
+        let s = box_px / 24.0;
+        let (ca, sa) = angle.sin_cos();
+        let map_grid = |x: f32, y: f32| -> D2D_POINT_2F {
+            let lx = x * s;
+            let ly = y * s;
+            D2D_POINT_2F { x: lx * ca - ly * sa + cx, y: lx * sa + ly * ca + cy }
+        };
+
+        // 对应 SVG：M3 12a9 9 0 0 1 15-6.7L21 8 / M21 3v5h-5（中心 (12,12)，半径 9）
+        // 上半段角度 180° → atan2(-6.7, 6)（即约 311.9°），下半段绕中心旋转 180°
+        let a0 = std::f32::consts::PI;
+        let a1 = 2.0 * std::f32::consts::PI + (-6.7f32).atan2(6.0);
+        let radius = 9.0f32;
+        let mut bez_local = [((0.0f32, 0.0f32), (0.0, 0.0), (0.0, 0.0)); 2];
+        for (i, item) in bez_local.iter_mut().enumerate() {
+            let s0 = a0 + (a1 - a0) * (i as f32) * 0.5;
+            let s1 = a0 + (a1 - a0) * ((i + 1) as f32) * 0.5;
+            let r0 = s0;
+            let r1 = s1;
+            let k = (4.0 / 3.0) * ((r1 - r0) / 4.0).tan() * radius;
+            let p0 = (radius * r0.cos(), radius * r0.sin());
+            let p3 = (radius * r1.cos(), radius * r1.sin());
+            let c1 = (p0.0 - k * r0.sin(), p0.1 + k * r0.cos());
+            let c2 = (p3.0 + k * r1.sin(), p3.1 - k * r1.cos());
+            *item = (c1, c2, p3);
+        }
+
+        for sign in [1.0f32, -1.0f32] {
+            let mp = |x: f32, y: f32| map_grid(x * sign, y * sign);
+            unsafe {
+                sink.BeginFigure(mp(-9.0, 0.0), D2D1_FIGURE_BEGIN_HOLLOW);
+                for &(c1, c2, p3) in &bez_local {
+                    let seg = D2D1_BEZIER_SEGMENT {
+                        point1: mp(c1.0, c1.1),
+                        point2: mp(c2.0, c2.1),
+                        point3: mp(p3.0, p3.1),
+                    };
+                    sink.AddBezier(&seg as *const D2D1_BEZIER_SEGMENT);
+                }
+                // 弧尾沿切线接 L21 8（局部 9, -4）
+                sink.AddLine(mp(9.0, -4.0));
+                sink.EndFigure(D2D1_FIGURE_END_OPEN);
+
+                // 弯头折线 M21 3v5h-5（局部 9,-9 → 9,-4 → 4,-4）
+                sink.BeginFigure(mp(9.0, -9.0), D2D1_FIGURE_BEGIN_HOLLOW);
+                sink.AddLine(mp(9.0, -4.0));
+                sink.AddLine(mp(4.0, -4.0));
+                sink.EndFigure(D2D1_FIGURE_END_OPEN);
+            }
+        }
+        if unsafe { sink.Close() }.is_err() {
+            return;
+        }
+
+        let props = D2D1_STROKE_STYLE_PROPERTIES {
+            startCap: D2D1_CAP_STYLE_ROUND,
+            endCap: D2D1_CAP_STYLE_ROUND,
+            dashCap: D2D1_CAP_STYLE_ROUND,
+            lineJoin: D2D1_LINE_JOIN_ROUND,
+            miterLimit: 10.0,
+            dashStyle: D2D1_DASH_STYLE_SOLID,
+            dashOffset: 0.0,
+        };
+        let Ok(ss) = (unsafe { self.d2d.CreateStrokeStyle(&props, None) }) else { return };
+        let Ok(g): windows::core::Result<ID2D1Geometry> = geom.cast() else { return };
+        let b = self.brush(color, 1.0);
+        unsafe {
+            let _ = self.rt().DrawGeometry(&g, &b, width.max(1.0), Some(&ss));
+        }
+    }
+
     pub fn text(&mut self, r: crate::win32::window::Rect, s: &str, style: TextStyle, color: u32, align: HAlign) {
         self.text_alpha(r, s, style, color, align, 1.0);
     }

@@ -179,3 +179,14 @@
 ## P-22 候选：`SnapshotWorker` 的 done/expired 集合理论无界增长
 - **状态**：rejected（奥卡姆拒改，非用户可见问题）
 - **说明**：`done` 用于 watchdog 与 worker 结果去重，按每天数百次截屏估算长期驻留增长也在百 KB 量级；为防止理论洁癖修改并发去重集合而引入重入/漏判风险不划算。遵循「最小必要修改」原则，本轮明确不改，记录权衡理由。
+
+## P-23 刷新按钮图标粗糙折线拼接且「刷新」名不副实（默认宽度调为 376px）
+- **状态**：verified（v8.1.6）
+- **用户反馈与证据**：默认宽度定为 376px 时用户要求重做刷新按钮，随后指出「刷新按钮都好丑」。回读 `view.rs` 的 `draw_refresh_icon`：用 21 个 `(i32, i32)` 取整坐标点拼 280° 圆弧，且 `polyline` 是逐段调 `DrawLine`（分段端点无圆角连接、拐角鼓包）；箭头两翅偏移 `(-0.35, -0.05)`、`(0.2, 0.3)` 未沿切线对称；描边宽写死 `1.7` 物理像素不随 DPI 缩放。对比原 HTML 设计稿 `ui-design/index.html`，原稿用的是标准单环弯头 SVG 路径，Rust 移植时把矢量路径退化成了整数折线。功能上 `RefreshShots` 只调 `refresh_bound_targets()`（只管已绑定句柄）+ `request_snapshots()`（`try_queue` 在 hwnd 正在抓图时直接丢弃请求，超时后还有 60 秒冷却期一律丢弃），且提示语写死「已刷新目标几何与缩略图」，属于假反馈；抓图尺寸 64×36 小于卡片框 68×40 DIP（高分屏更模糊），`StretchBlt` 默认模式丢像素。
+- **方案选型**：先在 HTML 中提供 6 种位置 × 4 种图标造型 × 圆角的可交互对比 Demo（`refresh_button_demo.html`）让用户按真实 376px 面板挑选，用户截图确认「方案 A（右置 92px 图标+文字次按钮）+ 双弧双弯头图标 + 10px 圆角」。
+- **解决**：
+  - `PANEL_W_DIP = 376`；按钮布局 `92×36 DIP`、圆角 10 DIP，图标框 15 DIP + 间距 6 DIP + 「刷新」`BODY_MED` 居中。
+  - `RenderContext::draw_refresh_glyph` 用三次贝塞尔精确拟合 Lucide `refresh-cw` 的两段圆弧与弯头折线，`ID2D1StrokeStyle` 设 `ROUND` 端点与连接、笔画宽随图标框和 DPI 同比缩放；支持绕圆心旋转矩阵角（650ms 缓动，`TIMER_REFRESH_ANIM` 33ms 驱动）。
+  - `engine.manual_refresh()`：清失效句柄 → 立即对所有未连接目标 `try_bind_index`（不受 `settings.enabled` 阻断连接与预览，`apply_index` 自身尊重全局开关不偷压暗）→ 刷新几何与效果对齐 → `snapshot_worker.request_fresh` 抓 136×80 缩略图。`SnapshotWorker` 新增 `dirty_after_current` 补抓集合（在途任务完成后自动补抓最新帧）与手动刷新绕过冷却；`capture` 跳过最小化窗口并启用 `HALFTONE` 缩放。
+  - `try_bind_index` 补齐 `idx >= self.entries.len()` 越界保护（在离屏预览工具直接改配置列表时实测触发过一次 panic 并顺手根除）。
+- **测试与验证**：新增单测 `default_panel_width_is_376_dip_and_fits_toolbar`；集成测试 `manual_refresh_binds_unbound_even_when_global_paused_and_delivers_thumbs` 在 `start_timers:false` + 全局暂停下验证手动重连、不偷压暗目标、缩略图真实到达。全量 `cargo test --offline` 40/40 通过。`ui_shot` 离屏渲染 96/144 DPI 的常态、悬停、旋转中三态与 `dpi_render_check` 96/120/144 DPI（376/470/564 DIP 像素宽）均通过并人工看图复核。
