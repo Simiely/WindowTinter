@@ -57,9 +57,9 @@ pub struct ThumbTexture {
 }
 
 pub struct RenderContext {
-    pub d2d: ID2D1Factory,
-    pub dw: IDWriteFactory,
-    params: IDWriteRenderingParams,
+    d2d: Option<ID2D1Factory>,
+    dw: Option<IDWriteFactory>,
+    params: Option<IDWriteRenderingParams>,
     text_aa: D2D1_TEXT_ANTIALIAS_MODE,
     rt: Option<ID2D1DCRenderTarget>,
     pub mem_dc: HDC,
@@ -72,48 +72,71 @@ pub struct RenderContext {
     formats: HashMap<(i32, i32, u8), IDWriteTextFormat>,
     gdi_fonts: HashMap<(i32, i32), HFONT>,
     screen_dc: HDC,
+    fault_logged: bool,
 }
 
 impl RenderContext {
+    /// 渲染依赖（D2D/DirectWrite/系统参数）全部可失败：创建失败时记录一次日志并降级为空绘制，
+    /// 不再在绘制路径 `unwrap` panic（否则界面会静默卡死）。
     pub fn new(dpi: u32) -> Self {
-        let d2d: ID2D1Factory = unsafe { D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None).unwrap() };
-        let dw: IDWriteFactory = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED).unwrap() };
+        let d2d = unsafe { D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None) }.ok();
+        let dw: Option<IDWriteFactory> = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED) }.ok();
 
-        unsafe {
+        let mut params = None;
+        let text_aa = unsafe {
             // 尊重用户系统 ClearType 设置：未开启子像素平滑时自动回退灰度
             let mut smoothing_type = FE_FONTSMOOTHINGCLEARTYPE;
             let _ = SystemParametersInfoW(SPI_GETFONTSMOOTHINGTYPE, 0, Some(&mut smoothing_type as *mut u32 as *mut core::ffi::c_void), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0));
-            let text_aa = if smoothing_type == FE_FONTSMOOTHINGCLEARTYPE { D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE } else { D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE };
+            let aa = if smoothing_type == FE_FONTSMOOTHINGCLEARTYPE { D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE } else { D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE };
 
-            let sys = dw.CreateRenderingParams().unwrap();
-            let params = dw
-                .CreateCustomRenderingParams(
-                    sys.GetGamma(),
-                    sys.GetEnhancedContrast(),
-                    sys.GetClearTypeLevel(),
-                    sys.GetPixelGeometry(),
-                    DWRITE_RENDERING_MODE_GDI_CLASSIC,
-                )
-                .unwrap();
-
-            let screen_dc = GetDC(None);
-            Self {
-                d2d,
-                dw,
-                params,
-                text_aa,
-                rt: None,
-                mem_dc: CreateCompatibleDC(screen_dc),
-                dib: HBITMAP::default(),
-                old_obj: HGDIOBJ::default(),
-                width_px: 0,
-                height_px: 0,
-                dpi,
-                brushes: HashMap::new(),
-                formats: HashMap::new(),
-                gdi_fonts: HashMap::new(),
-                screen_dc,
+            if let Some(dw_ref) = dw.as_ref() {
+                if let Ok(sys) = dw_ref.CreateRenderingParams() {
+                    params = dw_ref
+                        .CreateCustomRenderingParams(
+                            sys.GetGamma(),
+                            sys.GetEnhancedContrast(),
+                            sys.GetClearTypeLevel(),
+                            sys.GetPixelGeometry(),
+                            DWRITE_RENDERING_MODE_GDI_CLASSIC,
+                        )
+                        .ok();
+                }
             }
+            aa
+        };
+
+        let screen_dc = unsafe { GetDC(None) };
+        let ctx = Self {
+            d2d,
+            dw,
+            params,
+            text_aa,
+            rt: None,
+            mem_dc: unsafe { CreateCompatibleDC(screen_dc) },
+            dib: HBITMAP::default(),
+            old_obj: HGDIOBJ::default(),
+            width_px: 0,
+            height_px: 0,
+            dpi,
+            brushes: HashMap::new(),
+            formats: HashMap::new(),
+            gdi_fonts: HashMap::new(),
+            screen_dc,
+            fault_logged: false,
+        };
+        if ctx.d2d.is_none() || ctx.dw.is_none() || ctx.params.is_none() {
+            crate::app::diag::log("render: D2D/DirectWrite 初始化失败，界面绘制降级停用");
+            let mut ctx = ctx;
+            ctx.fault_logged = true;
+            return ctx;
+        }
+        ctx
+    }
+
+    fn log_fault_once(&mut self, msg: &str) {
+        if !self.fault_logged {
+            self.fault_logged = true;
+            crate::app::diag::log(msg);
         }
     }
 
@@ -130,8 +153,12 @@ impl RenderContext {
     }
 
     /// 返回 true 表示重建了渲染目标（旧画刷/位图缓存已失效，调用方需清空缩略图缓存）。
+    /// 任一步骤失败都清理半成品、记录一次日志并保持 `rt = None` 降级运行，不 panic。
     pub fn resize_surface(&mut self, w_px: i32, h_px: i32, dpi: u32) -> bool {
         if w_px <= 0 || h_px <= 0 {
+            return false;
+        }
+        if self.d2d.is_none() || self.params.is_none() {
             return false;
         }
         let need_new = self.rt.is_none() || self.width_px != w_px || self.height_px != h_px || self.dpi != dpi;
@@ -165,7 +192,10 @@ impl RenderContext {
                 bmiColors: [RGBQUAD::default(); 1],
             };
             let mut bits = core::ptr::null_mut();
-            let dib = CreateDIBSection(self.mem_dc, &bmi, DIB_RGB_COLORS, &mut bits, None, 0).unwrap();
+            let Ok(dib) = CreateDIBSection(self.mem_dc, &bmi, DIB_RGB_COLORS, &mut bits, None, 0) else {
+                self.log_fault_once("render: CreateDIBSection 失败，界面绘制降级停用");
+                return false;
+            };
             self.old_obj = SelectObject(self.mem_dc, HGDIOBJ(dib.0));
             self.dib = dib;
             self.width_px = w_px;
@@ -179,37 +209,58 @@ impl RenderContext {
                 usage: D2D1_RENDER_TARGET_USAGE_NONE,
                 minLevel: D2D1_FEATURE_LEVEL_DEFAULT,
             };
-            let rt: ID2D1DCRenderTarget = self.d2d.CreateDCRenderTarget(&props).unwrap();
+            let Some(d2d) = self.d2d.as_ref() else { return false };
+            let Ok(rt) = d2d.CreateDCRenderTarget(&props) else {
+                self.width_px = 0;
+                self.height_px = 0;
+                self.log_fault_once("render: CreateDCRenderTarget 失败，界面绘制降级停用");
+                return false;
+            };
             let rect = RECT { left: 0, top: 0, right: w_px, bottom: h_px };
-            rt.BindDC(self.mem_dc, &rect).unwrap();
+            if let Err(e) = rt.BindDC(self.mem_dc, &rect) {
+                self.width_px = 0;
+                self.height_px = 0;
+                self.log_fault_once(&format!("render: BindDC 失败（{}），界面绘制降级停用", e.code().0));
+                return false;
+            }
             rt.SetDpi(96.0, 96.0);
-            rt.SetTextRenderingParams(Some(&self.params));
+            if let Some(p) = self.params.as_ref() {
+                rt.SetTextRenderingParams(Some(p));
+            }
             rt.SetTextAntialiasMode(self.text_aa);
             self.rt = Some(rt);
         }
         true
     }
 
-    fn rt(&self) -> &ID2D1DCRenderTarget {
-        self.rt.as_ref().expect("render target must be bound before draw")
+    fn rt(&self) -> Option<&ID2D1DCRenderTarget> {
+        self.rt.as_ref()
     }
 
-    pub fn begin_frame(&mut self, clear_rgb: u32) {
+    pub fn begin_frame(&mut self, clear_rgb: u32) -> bool {
+        let Some(rt) = self.rt.as_ref() else { return false };
         unsafe {
-            let rt = self.rt();
             rt.BeginDraw();
-            rt.SetTextRenderingParams(Some(&self.params));
+            if let Some(p) = self.params.as_ref() {
+                rt.SetTextRenderingParams(Some(p));
+            }
             rt.SetTextAntialiasMode(self.text_aa);
             rt.Clear(Some(&d2d_color(clear_rgb, 1.0)));
         }
+        true
     }
 
     pub fn end_frame(&self) {
-        let _ = unsafe { self.rt().EndDraw(None, None) };
+        if let Some(rt) = self.rt.as_ref() {
+            let _ = unsafe { rt.EndDraw(None, None) };
+        }
     }
 
     /// 1:1 无损拷贝到非分层窗口 DC（ClearType 像素原样保留）
     pub fn present(&self, hwnd: HWND) {
+        if self.width_px <= 0 || self.height_px <= 0 || self.rt.is_none() {
+            return;
+        }
         unsafe {
             let mut ps = PAINTSTRUCT::default();
             let hdc = BeginPaint(hwnd, &mut ps);
@@ -218,46 +269,50 @@ impl RenderContext {
         }
     }
 
-    fn brush(&mut self, color: u32, alpha: f32) -> ID2D1SolidColorBrush {
+    fn brush(&mut self, color: u32, alpha: f32) -> Option<ID2D1SolidColorBrush> {
         let a_bits = alpha.clamp(0.0, 1.0).to_bits() as u64;
         let key = ((color as u64) << 32) | a_bits;
         if let Some(b) = self.brushes.get(&key) {
-            return b.clone();
+            return Some(b.clone());
         }
-        let b = unsafe { self.rt().CreateSolidColorBrush(&d2d_color(color, alpha), None).unwrap() };
+        let rt = self.rt.as_ref()?;
+        let Ok(b) = (unsafe { rt.CreateSolidColorBrush(&d2d_color(color, alpha), None) }) else {
+            return None;
+        };
         self.brushes.insert(key, b.clone());
-        b
+        Some(b)
     }
 
-    fn format(&mut self, style: TextStyle, align: HAlign) -> IDWriteTextFormat {
+    fn format(&mut self, style: TextStyle, align: HAlign) -> Option<IDWriteTextFormat> {
         let phys_sz = self.px_f(style.size_dip);
         let key_sz = (phys_sz * 10.0).round() as i32;
         let al_key = match align { HAlign::Left => 0, HAlign::Center => 1, HAlign::Right => 2 };
         let key = (key_sz, style.weight, al_key);
         if let Some(f) = self.formats.get(&key) {
-            return f.clone();
+            return Some(f.clone());
         }
+        let dw = self.dw.as_ref()?;
         unsafe {
             let face = to_wide("Microsoft YaHei UI");
             let loc = to_wide("zh-cn");
-            let f = self.dw
-                .CreateTextFormat(
-                    PCWSTR(face.as_ptr()),
-                    None,
-                    DWRITE_FONT_WEIGHT(style.weight),
-                    DWRITE_FONT_STYLE_NORMAL,
-                    DWRITE_FONT_STRETCH_NORMAL,
-                    phys_sz,
-                    PCWSTR(loc.as_ptr()),
-                )
-                .unwrap();
+            let Ok(f) = dw.CreateTextFormat(
+                PCWSTR(face.as_ptr()),
+                None,
+                DWRITE_FONT_WEIGHT(style.weight),
+                DWRITE_FONT_STYLE_NORMAL,
+                DWRITE_FONT_STRETCH_NORMAL,
+                phys_sz,
+                PCWSTR(loc.as_ptr()),
+            ) else {
+                return None;
+            };
             let _ = f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
             let _ = f.SetTextAlignment(if al_key == 0 { DWRITE_TEXT_ALIGNMENT_LEADING } else if al_key == 1 { DWRITE_TEXT_ALIGNMENT_CENTER } else { DWRITE_TEXT_ALIGNMENT_TRAILING });
             let _ = f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
             let trim = DWRITE_TRIMMING { granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER, delimiter: 0x2026, delimiterCount: 1 };
             let _ = f.SetTrimming(&trim, None);
             self.formats.insert(key, f.clone());
-            f
+            Some(f)
         }
     }
 
@@ -265,22 +320,24 @@ impl RenderContext {
         if r.width() <= 0 || r.height() <= 0 {
             return;
         }
-        let b = self.brush(color, alpha);
+        let Some(b) = self.brush(color, alpha) else { return };
+        let Some(rt) = self.rt.as_ref() else { return };
         let dr = D2D_RECT_F { left: r.left as f32, top: r.top as f32, right: r.right as f32, bottom: r.bottom as f32 };
-        unsafe { self.rt().FillRectangle(&dr, &b) };
+        unsafe { rt.FillRectangle(&dr, &b) };
     }
 
     pub fn fill_round(&mut self, r: crate::win32::window::Rect, radius: f32, color: u32, alpha: f32) {
         if r.width() <= 0 || r.height() <= 0 {
             return;
         }
-        let b = self.brush(color, alpha);
+        let Some(b) = self.brush(color, alpha) else { return };
+        let Some(rt) = self.rt.as_ref() else { return };
         let rr = D2D1_ROUNDED_RECT {
             rect: D2D_RECT_F { left: r.left as f32, top: r.top as f32, right: r.right as f32, bottom: r.bottom as f32 },
             radiusX: radius as f32,
             radiusY: radius as f32,
         };
-        unsafe { self.rt().FillRoundedRectangle(&rr, &b) };
+        unsafe { rt.FillRoundedRectangle(&rr, &b) };
     }
 
     /// 描边圆角矩形：描边宽度取整为整数物理像素，矩形内缩半像素避免发虚
@@ -288,7 +345,8 @@ impl RenderContext {
         if r.width() <= 0 || r.height() <= 0 {
             return;
         }
-        let b = self.brush(color, alpha);
+        let Some(b) = self.brush(color, alpha) else { return };
+        let Some(rt) = self.rt.as_ref() else { return };
         let sw = (stroke_px.max(1) as f32).round();
         // 内缩半个描边宽度使描边落在整数像素带上（D2D 描边以路径为中心）
         let inset = sw / 2.0;
@@ -297,26 +355,29 @@ impl RenderContext {
             radiusX: (radius as f32 - inset / 2.0).max(1.0),
             radiusY: (radius as f32 - inset / 2.0).max(1.0),
         };
-        unsafe { self.rt().DrawRoundedRectangle(&rr, &b, sw, None) };
+        unsafe { rt.DrawRoundedRectangle(&rr, &b, sw, None) };
     }
 
     pub fn fill_circle(&mut self, cx: i32, cy: i32, radius: f32, color: u32, alpha: f32) {
-        let b = self.brush(color, alpha);
+        let Some(b) = self.brush(color, alpha) else { return };
+        let Some(rt) = self.rt.as_ref() else { return };
         let e = D2D1_ELLIPSE { point: D2D_POINT_2F { x: cx as f32, y: cy as f32 }, radiusX: radius, radiusY: radius };
-        unsafe { self.rt().FillEllipse(&e, &b) };
+        unsafe { rt.FillEllipse(&e, &b) };
     }
 
     pub fn stroke_circle(&mut self, cx: i32, cy: i32, radius: f32, color: u32, width_px: f32, alpha: f32) {
-        let b = self.brush(color, alpha);
+        let Some(b) = self.brush(color, alpha) else { return };
+        let Some(rt) = self.rt.as_ref() else { return };
         let e = D2D1_ELLIPSE { point: D2D_POINT_2F { x: cx as f32, y: cy as f32 }, radiusX: radius, radiusY: radius };
-        unsafe { self.rt().DrawEllipse(&e, &b, width_px, None) };
+        unsafe { rt.DrawEllipse(&e, &b, width_px, None) };
     }
 
     pub fn line(&mut self, x1: i32, y1: i32, x2: i32, y2: i32, color: u32, width_px: f32, alpha: f32) {
-        let b = self.brush(color, alpha);
+        let Some(b) = self.brush(color, alpha) else { return };
+        let Some(rt) = self.rt.as_ref() else { return };
         let p0 = D2D_POINT_2F { x: x1 as f32, y: y1 as f32 };
         let p1 = D2D_POINT_2F { x: x2 as f32, y: y2 as f32 };
-        unsafe { let _ = self.rt().DrawLine(p0, p1, &b, width_px, None); }
+        unsafe { let _ = rt.DrawLine(p0, p1, &b, width_px, None); }
     }
 
     pub fn polyline(&mut self, pts: &[(i32, i32)], color: u32, width_px: f32) {
@@ -332,7 +393,8 @@ impl RenderContext {
         if box_px <= 0.0 {
             return;
         }
-        let Ok(geom) = (unsafe { self.d2d.CreatePathGeometry() }) else { return };
+        let Some(d2d) = self.d2d.as_ref() else { return };
+        let Ok(geom) = (unsafe { d2d.CreatePathGeometry() }) else { return };
         let Ok(sink) = (unsafe { geom.Open() }) else { return };
 
         let s = box_px / 24.0;
@@ -398,11 +460,12 @@ impl RenderContext {
             dashStyle: D2D1_DASH_STYLE_SOLID,
             dashOffset: 0.0,
         };
-        let Ok(ss) = (unsafe { self.d2d.CreateStrokeStyle(&props, None) }) else { return };
+        let Ok(ss) = (unsafe { d2d.CreateStrokeStyle(&props, None) }) else { return };
         let Ok(g): windows::core::Result<ID2D1Geometry> = geom.cast() else { return };
-        let b = self.brush(color, 1.0);
+        let Some(b) = self.brush(color, 1.0) else { return };
+        let Some(rt) = self.rt.as_ref() else { return };
         unsafe {
-            let _ = self.rt().DrawGeometry(&g, &b, width.max(1.0), Some(&ss));
+            let _ = rt.DrawGeometry(&g, &b, width.max(1.0), Some(&ss));
         }
     }
 
@@ -414,20 +477,24 @@ impl RenderContext {
         if r.width() <= 0 || r.height() <= 0 || s.is_empty() {
             return;
         }
-        let f = self.format(style, align);
-        let b = self.brush(color, alpha);
+        let Some(f) = self.format(style, align) else { return };
+        let Some(b) = self.brush(color, alpha) else { return };
+        let Some(rt) = self.rt.as_ref() else { return };
         let dr = D2D_RECT_F { left: r.left as f32, top: r.top as f32, right: r.right as f32, bottom: r.bottom as f32 };
         let u16s: Vec<u16> = s.encode_utf16().collect();
-        unsafe { self.rt().DrawText(&u16s, &f, &dr, &b, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_GDI_CLASSIC) };
+        unsafe { rt.DrawText(&u16s, &f, &dr, &b, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_GDI_CLASSIC) };
     }
 
     pub fn push_clip(&self, r: crate::win32::window::Rect) {
+        let Some(rt) = self.rt.as_ref() else { return };
         let cr = D2D_RECT_F { left: r.left as f32, top: r.top as f32, right: r.right as f32, bottom: r.bottom as f32 };
-        unsafe { let _ = self.rt().PushAxisAlignedClip(&cr, D2D1_ANTIALIAS_MODE_ALIASED); }
+        unsafe { let _ = rt.PushAxisAlignedClip(&cr, D2D1_ANTIALIAS_MODE_ALIASED); }
     }
 
     pub fn pop_clip(&self) {
-        unsafe { let _ = self.rt().PopAxisAlignedClip(); }
+        if let Some(rt) = self.rt.as_ref() {
+            unsafe { let _ = rt.PopAxisAlignedClip(); }
+        }
     }
 
     /// 用 GDI 同参数度量字宽（与 GDI_CLASSIC 度量一致），用于标签胶囊宽度和光标位置
@@ -467,7 +534,8 @@ impl RenderContext {
             dpiX: 96.0,
             dpiY: 96.0,
         };
-        let b = unsafe { self.rt().CreateBitmap(D2D_SIZE_U { width: w as u32, height: h as u32 }, Some(bgra.as_ptr() as *const _), (w * 4) as u32, &bp) }.ok()?;
+        let rt = self.rt.as_ref()?;
+        let b = unsafe { rt.CreateBitmap(D2D_SIZE_U { width: w as u32, height: h as u32 }, Some(bgra.as_ptr() as *const _), (w * 4) as u32, &bp) }.ok()?;
         Some(ThumbTexture { bitmap: b, w, h })
     }
 
@@ -502,6 +570,7 @@ impl RenderContext {
         if r.width() <= 0 || r.height() <= 0 {
             return;
         }
+        let Some(rt) = self.rt.as_ref() else { return };
         let scale = (r.width() as f32 / tex.w.max(1) as f32).min(r.height() as f32 / tex.h.max(1) as f32);
         let dw = (tex.w as f32 * scale).round() as i32;
         let dh = (tex.h as f32 * scale).round() as i32;
@@ -509,7 +578,7 @@ impl RenderContext {
         let dy = r.top + (r.height() - dh) / 2;
         let dest = D2D_RECT_F { left: dx as f32, top: dy as f32, right: (dx + dw) as f32, bottom: (dy + dh) as f32 };
         unsafe {
-            self.rt().DrawBitmap(&tex.bitmap, Some(&dest), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None);
+            rt.DrawBitmap(&tex.bitmap, Some(&dest), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None);
         }
     }
 }

@@ -44,6 +44,7 @@ fn main() {
             hwnd: HWND::default(),
             engine,
             render,
+            scope: window_tinter::app::scope::InstanceScope::named("WindowTinter.DpiCheck"),
             thumbs: Default::default(),
             tray: None,
             view: View::Main,

@@ -164,8 +164,10 @@ impl NativeApp {
         if w <= 0 || h <= 0 {
             return;
         }
-        self.render.begin_frame(t::PANEL_BG);
         self.hits.clear();
+        if !self.render.begin_frame(t::PANEL_BG) {
+            return;
+        }
 
         let footer_h = self.render.px(32);
         let footer_top = (h - footer_h).max(self.render.px(120));
@@ -478,10 +480,10 @@ impl NativeApp {
             self.render.text(rect(list_clip.left, cy, list_clip.right, cy + self.render.px(24)), msg1, TextStyle::BODY, t::TEXT3, HAlign::Center);
             self.render.text(rect(list_clip.left, cy + self.render.px(22), list_clip.right, cy + self.render.px(46)), msg2, TextStyle::SMALL, t::TEXT3, HAlign::Center);
         } else {
-            for (idx, top_rel, _) in &geom {
-                let c = &visible.iter().find(|c| c.index == *idx).unwrap();
+            // geom 与 visible 同序同长（上方按 visible 顺序构建），直接 zip，避免 O(n²) 查找与 unwrap
+            for (c, &(_idx, top_rel, _)) in visible.iter().zip(geom.iter()) {
                 let exp = self.expanded == Some(c.index);
-                let card_top = *top_rel - self.list_scroll + list_top;
+                let card_top = top_rel - self.list_scroll + list_top;
                 let db = detail_boxes(&self.render, card_top, card_left, card_right, c.backdrop_customized, c.bound);
                 let card_h = if exp { db.total_h } else { self.render.px(58) };
                 self.draw_card(c, rect(card_left, card_top, card_right, card_top + card_h), exp, &db, list_clip);

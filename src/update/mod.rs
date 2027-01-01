@@ -234,11 +234,6 @@ pub fn is_newer(candidate: &str, current: &str) -> bool {
     false
 }
 
-pub fn staging_dir() -> std::path::PathBuf {
-    // 下载与解压暂存放系统 TEMP：不污染安装目录，也不被 SoftwareManager 的目录交换/额外文件迁移卷入
-    std::env::temp_dir().join("WindowTinter.Update").join("staging")
-}
-
 pub fn app_dir() -> std::path::PathBuf {
     Settings::file_path()
         .parent()
@@ -246,18 +241,20 @@ pub fn app_dir() -> std::path::PathBuf {
         .unwrap_or_else(|| std::path::PathBuf::from("."))
 }
 
-/// 下载 zip → sha256 校验 → 解出 WindowTinter.exe 到 staging
+/// 下载 zip → sha256 校验 → 解出 WindowTinter.exe 到 staging。
+/// staging 目录由调用方按实例作用域传入（生产为 `%TEMP%\WindowTinter.Update\staging`）。
 pub fn download_and_stage(
     info: &ReleaseInfo,
     cancel: Option<Arc<AtomicBool>>,
     on_progress: impl Fn(&str),
+    staging_dir: std::path::PathBuf,
 ) -> Result<std::path::PathBuf, String> {
     let is_cancelled = || cancel.as_ref().map(|c| c.load(Ordering::Relaxed)).unwrap_or(false);
     if is_cancelled() {
         return Err("已取消下载".into());
     }
     let asset = info.windows.as_ref().ok_or("缺少下载项")?;
-    let staging = staging_dir();
+    let staging = staging_dir;
     std::fs::create_dir_all(&staging).map_err(|e| e.to_string())?;
     let zip_path = staging.join("package.zip");
     let mut urls: Vec<String> = Vec::new();
@@ -376,6 +373,7 @@ fn build_apply_script_body(
     expect_size: usize,
     expect_sha: &str,
     version: &str,
+    mutex_name: &str,
 ) -> String {
     let version_clean: String = version
         .chars()
@@ -394,7 +392,7 @@ $version = '{version}'
 $tmpTarget = $null
 $swapped = $false
 function Log($m) {{ Add-Content -Path $logPath -Value ("{{0:yyyy-MM-dd HH:mm:ss}}  {{1}}" -f (Get-Date), $m) -Encoding UTF8 }}
-$mutex = New-Object System.Threading.Mutex($false, 'Local\WindowTinter.UpdateApply')
+$mutex = New-Object System.Threading.Mutex($false, '{mutex_name}')
 if (-not $mutex.WaitOne(0)) {{ exit 0 }}
 try {{
   $sw = [Diagnostics.Stopwatch]::StartNew()
@@ -446,16 +444,19 @@ try {{
         staged = ps_quote(&staged_dir.display().to_string()),
         log_path = ps_quote(&log_path.display().to_string()),
         version = version_clean,
+        mutex_name = ps_quote(mutex_name),
     )
 }
 
-/// 生成替换脚本：等旧进程退出 → 同目录临时文件先校验 → ReplaceFile 单次原子替换（自动备份）→ 启动；失败强制从备份回滚
+/// 生成替换脚本：等旧进程退出 → 同目录临时文件先校验 → ReplaceFile 单次原子替换（自动备份）→ 启动；失败强制从备份回滚。
+/// `root` 与 `mutex_name` 由调用方按实例作用域传入，避免与机器上其他安装/实例争用同一份更新资源。
 pub fn write_apply_script(
     staged_exe: &std::path::Path,
     version: &str,
+    root: std::path::PathBuf,
+    mutex_name: String,
 ) -> Result<std::path::PathBuf, String> {
     let app = app_dir();
-    let root = std::env::temp_dir().join("WindowTinter.Update");
     std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
     let script = root.join("apply.ps1");
     let log_path = root.join("update.log");
@@ -471,6 +472,7 @@ pub fn write_apply_script(
         expect_size,
         &expect_sha,
         version,
+        &mutex_name,
     );
     let mut out_bytes = vec![0xEF, 0xBB, 0xBF]; // UTF-8 BOM，确保含中文路径时 PS5.1 正确解析
     out_bytes.extend_from_slice(body.as_bytes());
@@ -538,6 +540,7 @@ mod tests {
             999,
             "deadbeef",
             "8.1.4",
+            "Local\\WindowTinter.UpdateApply",
         );
         // 先复制到 $tmpTarget 校验通过后才 ReplaceFile 原子替换 $target
         assert!(body.contains("Copy-Item $src $tmpTarget -Force"));
@@ -563,8 +566,10 @@ mod tests {
             1,
             "ab",
             "8.1.4'; evil() #",
+            "Local\\WT.'test",
         );
         assert!(body.contains("$version = '8.1.4evil'"));
+        assert!(body.contains("New-Object System.Threading.Mutex($false, 'Local\\WT.''test')"));
     }
 
     /// 真实调用 Windows 脚本宿主做 3 种故障注入：A 校验失败不动原文件；B $target 已存在残缺内容时强制回滚；C 正常替换成功
@@ -600,7 +605,8 @@ mod tests {
                 if mode == "E_old_pid_alive" { std::process::id() } else { 999999 },
                 new_bytes.len(),
                 if mode == "A_bad_sha" || mode == "D_stale_bak_pre_swap_fail" { &zero_sha } else { &good_sha },
-                "8.1.7",
+                "8.1.8",
+                "Local\\WindowTinter.UpdateApply",
             );
             if mode == "B_partial_target" {
                 // 注入「原子替换已完成但后续步骤抛错、$target 存在但已损坏」的故障，验证 catch 强制从 .bak 覆盖回滚

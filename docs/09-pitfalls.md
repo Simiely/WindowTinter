@@ -197,3 +197,11 @@
 - **现象与证据**：`effect_engine_end_to_end` 在 `ShowWindow(h1, SW_MINIMIZE)` 后固定 `pump_for(200ms)` 断言 `!IsWindowVisible(plate_hwnd)`，并行全量测试约一半概率失败，单线程或连续重跑又能通过。根因有两层：1) `win32/events.rs` 安装 WinEvent 钩子用 `WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS`，而测试目标 `h1` 由测试进程内的 host 线程创建（同进程），最小化/位置 WinEvent 全被系统过滤，永远走不到 `EVT_MINIMIZE_START` 的即时隐藏；2) 兜底路径是 500ms `Ticker` 投递 `WM_APP_TICK` → `tick_now`（`engine.rs` 中对账 `applied.effect_on != expected_on`），而测试只泵 200ms（<500ms），是否隐藏取决于 200ms 是否恰好覆盖一次 tick 相位。还原后断言原先等 700ms（>500ms）所以从不失败，反证了这一机制。
 - **结论与原则**：这不是生产引擎缺陷——外部进程目标的 WinEvent 正常送达（最小化即时 `hide_plate` + 16ms `TIMER_WIN_EVENT_FLUSH` 对账），500ms Ticker 只是兜底对账。不要为了迁就测试去改生产钩子的进程过滤策略（否则自家窗口会被高频位置事件灌入）。
 - **解决**：测试改为带 1500ms 截止时间的条件轮询（最小化隐藏/还原 alpha=127 满足条件即提前结束），既消除相位随机性又保留真实行为断言。修复后连续 4 轮全量并行 `cargo test --offline` 40/40 通过。
+
+## P-25 黑底板每目标常驻全窗口尺寸 DIB 造成内存随目标面积放大；且 UpdateLayeredWindow 不拉伸小位图
+- **状态**：verified（v8.1.8）
+- **现象与证据**：实测真实目标窗口下 private/WS 随目标数量与面积显著增长：1×1600×900 plate-on 21.89/52.36MB，4×1600×900 达 39.44/85.61MB（峰值 WS 91.05MB）。对照 plate-off（16.88/41.70MB）与 1600×900 面积×4=5.49MB 的差值，定位到 `BlackPlate` 为每个目标缓存 `cached_bmp`（全尺寸 32bpp DIB，4K 窗口约 33MB/个）。
+- **实测关键约束**：用 1×1 / 2×2 / 8×8 源位图调 `UpdateLayeredWindow`（psize=300×200）后仅左上角源尺寸区域被绘制，其余保持透明/背景；源位图必须与 `psize` 等大。因此不能用 1×1 纯黑位图替代。
+- **解决**：删除 `BlackPlate.cached_bmp/cached_w/cached_h`；`render_solid_black` 只在几何变化需要刷新内容时 `create_black_bitmap(w,h)`，`update_layered_black` 返回后立即 `DeleteObject`（ULW 已把像素拷贝进窗口合成表面）。实测改善：1×1600×900 private 21.89→16.77MB（WS 52.36→47.20MB）；4×1600×900 private 39.44→18.02MB、WS 85.61→64.62MB、峰值 WS 91.05→69.60MB；4×800×600 private 25.04→17.65MB。
+- **剩余成本**：DWM 每窗口合成表面（plate on vs off WS 仍约 +5.6MB/1600×900）、固定渲染 DIB 约 0.86MB、缩略图约 43KB/目标、抓图 `PrintWindow` 瞬时峰值与目标面积成正比（抓完即释放）。
+- **相关**：`src/core/black_plate.rs`、`src/win32/layered.rs`；内存实测脚本探针（真实窗口宿主 + 隔离配置）。

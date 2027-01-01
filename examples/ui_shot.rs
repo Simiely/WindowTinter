@@ -125,6 +125,7 @@ fn main() {
             hwnd: HWND::default(),
             engine,
             render: RenderContext::new(dpi),
+            scope: window_tinter::app::scope::InstanceScope::named("WindowTinter.UiShot"),
             thumbs: Default::default(),
             tray: None,
             view: View::Main,

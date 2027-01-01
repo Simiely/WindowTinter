@@ -28,8 +28,8 @@ fn picker_ignores_own_process_but_picks_cross_process_window() {
     unsafe {
         SetWindowPos(own_helper, HWND_TOPMOST, 1750, 680, 300, 230, SWP_NOACTIVATE).unwrap();
         SetWindowPos(bp, HWND_TOPMOST, 1400, 680, 300, 230, SWP_NOACTIVATE).unwrap();
-        ShowWindow(own_helper, SW_SHOWNOACTIVATE);
-        ShowWindow(bp, SW_SHOWNOACTIVATE);
+        let _ = ShowWindow(own_helper, SW_SHOWNOACTIVATE);
+        let _ = ShowWindow(bp, SW_SHOWNOACTIVATE);
     }
     assert_ne!(bp, NULL_HWND);
     assert_ne!(own_helper, NULL_HWND);

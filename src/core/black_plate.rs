@@ -31,9 +31,6 @@ fn register_class_once() {
 /// 紧贴目标窗口正后方的不透明纯黑分层窗口（物理像素直控）
 pub struct BlackPlate {
     hwnd: HWND,
-    cached_bmp: Option<windows::Win32::Graphics::Gdi::HBITMAP>,
-    cached_w: i32,
-    cached_h: i32,
     rendered_w: i32,
     rendered_h: i32,
     rgn_w: i32,
@@ -58,9 +55,6 @@ impl BlackPlate {
     pub fn new() -> Self {
         Self {
             hwnd: NULL_HWND,
-            cached_bmp: None,
-            cached_w: 0,
-            cached_h: 0,
             rendered_w: 0,
             rendered_h: 0,
             rgn_w: 0,
@@ -239,15 +233,10 @@ impl BlackPlate {
     }
 
     fn render_solid_black(&mut self, x: i32, y: i32, w: i32, h: i32) {
-        if self.cached_bmp.is_none() || w != self.cached_w || h != self.cached_h {
-            if let Some(old) = self.cached_bmp.take() {
-                gdi::delete_object(windows::Win32::Graphics::Gdi::HGDIOBJ(old.0));
-            }
-            self.cached_bmp = gdi::create_black_bitmap(w, h);
-            self.cached_w = w;
-            self.cached_h = h;
-        }
-        let Some(bmp) = self.cached_bmp else {
+        // UpdateLayeredWindow 会把源位图内容拷贝进窗口自己的合成表面，源 DIB 仅在调用期间需要。
+        // 调用后立即释放，避免每个目标常驻一份与窗口等大的 32bpp 位图（4K 窗口约 33MB/目标）。
+        let Some(bmp) = gdi::create_black_bitmap(w, h) else {
+            log(&format!("BlackPlate.CreateDIBSection failed: {}x{}", w, h));
             return;
         };
         diag_inc!(gdi);
@@ -257,14 +246,12 @@ impl BlackPlate {
         } else {
             log("BlackPlate.UpdateLayeredWindow failed");
         }
+        gdi::delete_object(windows::Win32::Graphics::Gdi::HGDIOBJ(bmp.0));
     }
 }
 
 impl Drop for BlackPlate {
     fn drop(&mut self) {
-        if let Some(bmp) = self.cached_bmp.take() {
-            gdi::delete_object(windows::Win32::Graphics::Gdi::HGDIOBJ(bmp.0));
-        }
         self.hide_plate();
         window::destroy_window(self.hwnd);
         self.hwnd = NULL_HWND;

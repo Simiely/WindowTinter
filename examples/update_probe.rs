@@ -11,8 +11,14 @@ fn main() {
     );
     assert!(!info.version.is_empty());
 
-    let exe = update::download_and_stage(&info, None, |s| println!("stage progress: {s}"))
-        .expect("download_and_stage failed");
+    let scope = window_tinter::app::scope::InstanceScope::named("WindowTinter.UpdateProbe");
+    let exe = update::download_and_stage(
+        &info,
+        None,
+        |s| println!("stage progress: {s}"),
+        scope.update_staging_dir(),
+    )
+    .expect("download_and_stage failed");
     let meta = std::fs::metadata(&exe).unwrap();
     println!("download_and_stage OK: path={} bytes={}", exe.display(), meta.len());
     assert!(meta.len() > 1_000_000);

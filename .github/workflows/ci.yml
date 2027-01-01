@@ -1,0 +1,44 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  headless-gate:
+    name: Headless gate (windows-latest)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo registry and target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+
+      # 只跑不依赖交互桌面/可见屏幕坐标的单元测试。
+      # 集成测试（tests/core_engine_test.rs、tests/picker_ignore_test.rs）需要未锁定的交互桌面、
+      # 足够的虚拟屏幕坐标与真实前景/Z 序（启动记事本并按屏幕坐标拾取），托管 runner 不满足这些条件；
+      # 它们在本地用 `python tools/accept_local.py` 或自托管桌面 runner 执行。详见 docs/10-testing.md。
+      - name: Unit tests (headless)
+        run: cargo test --locked --lib
+
+      - name: Examples compile check
+        run: cargo check --locked --examples
+
+      - name: Release build (static CRT)
+        run: cargo build --locked --release --bin WindowTinter
+        env:
+          RUSTFLAGS: -C target-feature=+crt-static

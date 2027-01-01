@@ -2,6 +2,30 @@
 
 版本号唯一来源为 `Cargo.toml` 的 `package.version`（运行时显示 `env!("CARGO_PKG_VERSION")`，PE 资源版本由 `build.rs` 自动生成）。
 
+## v8.1.8 — 2027-01-01
+
+边界可靠性、实例隔离、运行时内存与验证门禁加固版。
+
+### 回调边界与失败语义
+- **统一 Win32 回调边界**：`wnd_proc`/钩子统一经 `ffi_guard` 捕获 panic，`CallbackGuard`（RAII）拒绝重入并延迟重放同线程重入消息；模态调用移出 `&mut NativeApp` 借用窗口，经 `PENDING_MODAL` + `run_pending_modal` 调度，消除回调重入导致的未定义借用。
+- **边界失败不再 panic**：`SnapshotWorker` 互斥锁全部改用 `lock_recover()`（worker/watchdog 持锁 panic 后缩略图仍可继续工作）；`RenderContext` 的 Direct2D/DirectWrite/DIB/渲染目标初始化与全部绘制入口改为可失败降级，失败只记录一次日志（`log_fault_once`）并停用绘制，不再 `unwrap` 崩溃；`view.rs` 卡片几何 O(n²) `find(...).unwrap()` 改为同序 zip。
+
+### 拾取坐标显式化
+- 拾取事件以 `PickEvent { kind, x, y }` 携带坐标：`wnd_proc` 从 `WM_MOUSEMOVE`/`WM_LBUTTONDOWN` 的 `lParam` 按有符号 16 位（等价 `GET_X_LPARAM/GET_Y_LPARAM`）解析客户区坐标换算屏幕坐标，再经 `on_left_click_at`/`on_mouse_move_at`/`window_at_point` 处理，不再事后读取全局光标；多屏负坐标与自动化测试均不依赖移动真实光标。
+
+### 实例作用域（InstanceScope）
+- 新增 `src/app/scope.rs`：生产实例保持 `WindowTinter.Wpf` / `WindowTinter.Update` / `Local\WindowTinter.UpdateApply` 既有契约不变；非生产实例自动派生独立互斥体、唤起事件、更新 staging 目录与更新脚本互斥体。更新下载与替换脚本参数显式化（`download_and_stage(..., staging_dir)`、`write_apply_script(..., root, mutex_name)`）。
+- `WindowTinter.exe` 支持以非空环境变量 `WINDOWTINTER_INSTANCE` 切换实例作用域（仅验收/调试使用，默认行为不变），可与正在运行的正式实例互不干扰。
+
+### 运行时内存优化（P-25）
+- **黑底板不再常驻全尺寸位图**：`BlackPlate` 原先为每个目标长期缓存一份与目标窗口等大的 32bpp DIB（1600×900 约 5.5MB/个，4K 约 33MB/个）。改为 `render_solid_black` 在需要更新内容时临时创建 DIB、`UpdateLayeredWindow` 返回后立即释放；实测 `UpdateLayeredWindow` 不拉伸小位图，故保留临时全尺寸位图而非 1×1 替代。
+- **实测**（真实目标窗口）：1×1600×900 目标 private 21.89→16.77MB、WS 52.36→47.20MB；4×1600×900 private 39.44→18.02MB、WS 85.61→64.62MB、峰值 WS 91.05→69.60MB；4×800×600 private 25.04→17.65MB。剩余为 DWM 每窗口合成表面、固定渲染 DIB（约 0.86MB）、缩略图（约 43KB/目标）与抓图瞬时峰值。
+
+### 验证门禁分层
+- 新增 `.github/workflows/ci.yml`：`windows-latest` 无头门禁运行 `cargo test --locked --lib`、`cargo check --locked --examples`、静态 CRT Release 构建。
+- 新增 `tools/accept_local.py`：本地一键验收（未锁定交互桌面与虚拟屏幕范围自检 → 全量 `cargo test --offline` 多轮 → 静态 CRT Release 构建 → 独立实例冷/热启动 + `WM_CLOSE` 优雅退出冒烟，输出 `target/acceptance-report.json`），详见 `docs/10-testing.md`。
+- 交付验证：`cargo test --offline` 43 lib + 3 core_engine + 1 picker = 47 项全绿，连续 3 轮通过；`examples` 编译通过；一键验收隔离冒烟热启动 28.8ms、优雅退出约 530ms、退出码 0、日志无 panic。
+
 ## v8.1.7 — 2027-01-01
 
 最后走查后的默认尺寸定稿版：默认窗口尺寸调整为 **宽 360 DIP、高 600 DIP**（`PANEL_W_DIP = 360`、`DEF_H_DIP = 600`，最小尺寸仍为 360×500 DIP），覆盖 v8.1.6 的 376 默认宽；未保存过窗口尺寸或恢复默认后的窗口按 360×600 显示，已手动调整并保存过尺寸的用户配置继续沿用。360 宽度下拾取按钮仍有 232 DIP 宽，与右置 92 DIP「图标+刷新」次按钮排布宽松（经 96/120/144 DPI 渲染与常态/悬停/展开卡片/设置页人工看图核对）。

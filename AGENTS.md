@@ -1,6 +1,6 @@
 # AGENTS.md — 暗幕 WindowTinter（Rust 版）维护基线
 
-> **当前基线**：`v8.1.7`（纯 Rust Win32 + Direct2D/DirectWrite 自绘单文件版）。版本号唯一来源 `Cargo.toml` 的 `package.version`（PE 资源版本由 `build.rs` 生成）。原 C#/WPF 版本冻结在 GitHub 分支 `legacy-wpf`，不再维护。
+> **当前基线**：`v8.1.8`（纯 Rust Win32 + Direct2D/DirectWrite 自绘单文件版）。版本号唯一来源 `Cargo.toml` 的 `package.version`（PE 资源版本由 `build.rs` 生成）。原 C#/WPF 版本冻结在 GitHub 分支 `legacy-wpf`，不再维护。
 > **关键坑速查（详细证据见 `docs/09-pitfalls.md`）**：
 > 1. **分层窗口两范式不可混还原（P-14）**：对纯 `UpdateLayeredWindow` 窗口调用 `SetLayeredWindowAttributes` 会锁死其后续 ULW 绘制（微软官方明确说明）。所有恢复原亮度/还原状态必须走 `effect_applier::restore_layered_state_only` 统一入口：纯 ULW 窗口清除重设 `WS_EX_LAYERED` 解锁，绝不调 `SetLayeredWindowAttributes` 收尾。新增「恢复原透明度」代码禁止绕过该入口直接调 `set_target_alpha(255)`。
 > 2. **更新替换必须同卷原子替换（P-01/P-15）**：禁止直接 `Copy-Item` 覆盖正式 exe 再校验。必须先用同目录 `WindowTinter.new.tmp`（与目标同卷，且 `.tmp` 后缀命中 SoftwareManager `BUILTIN_EXCLUDES`）校验哈希，再 `[System.IO.File]::Replace` 原子替换并保留 `WindowTinter.exe.bak` 备份，回滚不判断 `$target` 是否存在。脚本/staging/日志放 `%TEMP%\WindowTinter.Update`，不放安装目录 `update/`。注意本机安装目录在 D: 盘、TEMP 在 C: 盘，跨卷不可 `ReplaceFile`。
@@ -18,6 +18,7 @@
 - 离线环境前缀：`RUSTUP_HOME=C:/Users/wandou/.rustup`、`CARGO_HOME=C:/Users/wandou/.cargo`、`PATH` 加入 `/c/Users/wandou/.cargo/bin`，命令加 `--offline`。
 - 发布包必须带静态 CRT：`python tools/release_package.py --out release/v<ver> --notes "..."`（脚本内已设 `RUSTFLAGS=-C target-feature=+crt-static`）。
 - 测试：`cargo test --offline`。其中 `apply_script_fault_injection_real_host` 会调用系统脚本宿主在临时目录执行 5 组更新故障注入，请保留其不删文件的隔离目录逻辑与超时保护。
+- 验证门禁分层（详见 `docs/10-testing.md`）：托管 CI `.github/workflows/ci.yml` 只跑无头 `cargo test --locked --lib` + examples 编译 + 静态 Release 构建；`tests/core_engine_test.rs`、`tests/picker_ignore_test.rs` 需要未锁定的交互桌面与覆盖 `x=1400..2060 / y=680..1230` 的虚拟屏幕，统一走本地一键验收 `python tools/accept_local.py`（默认全量测试 3 轮 + Release 构建 + 隔离冒烟）。验收/调试可用环境变量 `WINDOWTINTER_INSTANCE` 切换实例作用域，生产默认 `WindowTinter.Wpf` 不变。
 
 ## 标准发版与在线更新契约
 - Git 鉴权交给系统凭据管理器；在 Bash 中 push 用 `env -u GIT_TERMINAL_PROMPT git push`，绝不向用户索要或打印 token。`gh` 需要鉴权时在 Python 子进程内通过 `git credential fill` 提取并仅注入子进程环境变量 `GH_TOKEN`。

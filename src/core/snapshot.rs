@@ -30,6 +30,11 @@ fn prune_ids(set: &mut HashSet<u64>) {
     set.retain(|&id| id > cutoff);
 }
 
+/// 锁中毒恢复：worker/watchdog 任一持锁 panic 后仍能继续工作，避免缩略图永久停摆。
+fn lock_recover<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 #[derive(Clone, Debug)]
 pub struct SnapshotImage {
     pub width: i32,
@@ -93,12 +98,12 @@ impl SnapshotWorker {
             while !worker_stop.load(Ordering::Relaxed) {
                 let Ok(job) = rx.recv() else { break };
                 {
-                    let mut st = worker_state.lock().unwrap();
+                    let mut st = lock_recover(&worker_state);
                     st.current = Some((job.id, job.hwnd, now_ms()));
                     st.pending.remove(&job.hwnd);
                 }
                 let expired = {
-                    let st = worker_state.lock().unwrap();
+                    let st = lock_recover(&worker_state);
                     st.expired.contains(&job.id)
                 };
                 let image = if expired {
@@ -106,13 +111,13 @@ impl SnapshotWorker {
                 } else {
                     capture(hwnd_from_val(job.hwnd), job.max_w, job.max_h)
                 };
-                let mut st = worker_state.lock().unwrap();
+                let mut st = lock_recover(&worker_state);
                 st.current = None;
                 prune_ids(&mut st.done);
                 prune_ids(&mut st.expired);
                 if st.done.insert(job.id) {
                     let failed = image.is_none();
-                    worker_results.lock().unwrap().push(SnapshotResult {
+                    lock_recover(&worker_results).push(SnapshotResult {
                         hwnd: job.hwnd,
                         image,
                         failed,
@@ -147,7 +152,7 @@ impl SnapshotWorker {
                 let now = now_ms();
                 let mut to_expire: Vec<(u64, isize, bool)> = Vec::new();
                 {
-                    let mut st = wd_state.lock().unwrap();
+                    let mut st = lock_recover(&wd_state);
                     if let Some((id, key, started)) = st.current {
                         if now.saturating_sub(started) >= TIMEOUT_MS {
                             to_expire.push((id, key, true));
@@ -175,7 +180,7 @@ impl SnapshotWorker {
                     prune_ids(&mut st.expired);
                     for (id, key, failed) in to_expire {
                         if st.done.insert(id) {
-                            wd_results.lock().unwrap().push(SnapshotResult {
+                            lock_recover(&wd_results).push(SnapshotResult {
                                 hwnd: key,
                                 image: None,
                                 failed,
@@ -214,7 +219,7 @@ impl SnapshotWorker {
         let now = now_ms();
         let key = hwnd.0 as isize;
         {
-            let mut st = self.state.lock().unwrap();
+            let mut st = lock_recover(&self.state);
             if force {
                 st.cooldown_until.remove(&key);
             } else if let Some(&until) = st.cooldown_until.get(&key) {
@@ -250,7 +255,7 @@ impl SnapshotWorker {
     }
 
     pub fn drain_results(&self) -> Vec<SnapshotResult> {
-        let mut v = self.results.lock().unwrap();
+        let mut v = lock_recover(&self.results);
         std::mem::take(&mut *v)
     }
 
@@ -419,5 +424,20 @@ mod tests {
         assert!(expired.len() <= ID_SET_KEEP, "expired len={}", expired.len());
         assert!(expired.contains(&4000));
         assert!(!expired.contains(&2));
+    }
+
+    #[test]
+    fn lock_recover_keeps_worker_alive_after_poison() {
+        let m = Arc::new(Mutex::new(vec![1u32]));
+        let m2 = m.clone();
+        let _ = std::thread::spawn(move || {
+            let _g = m2.lock().unwrap();
+            panic!("simulated worker panic while holding lock");
+        })
+        .join();
+        assert!(m.lock().is_err(), "mutex should be poisoned after holder panic");
+        let mut g = lock_recover(&m);
+        g.push(2);
+        assert_eq!(*g, vec![1, 2]);
     }
 }

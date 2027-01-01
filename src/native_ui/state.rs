@@ -26,6 +26,7 @@ use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::app::diag::log;
+use crate::app::scope::InstanceScope;
 use crate::core::engine::{EffectEngine, EngineEvent, EngineOptions, TargetCard};
 use crate::core::snapshot::SnapshotImage;
 use crate::domain::placement::clamp_window_bounds;
@@ -213,6 +214,7 @@ pub struct Hit {
 
 pub struct NativeApp {
     pub hwnd: HWND,
+    pub scope: InstanceScope,
     pub engine: Box<EffectEngine>,
     pub render: RenderContext,
     pub thumbs: HashMap<isize, ThumbTexture>,
@@ -354,13 +356,14 @@ pub fn run_native(config_path: Option<PathBuf>, mutex_name: &str, start_hidden: 
     window::set_per_monitor_v2();
     crate::win32::theme::enable_dark_menus();
 
-    let m_name = to_wide(mutex_name);
+    let scope = InstanceScope::named(mutex_name);
+    let m_name = to_wide(&scope.mutex_name());
     let mutex_res = unsafe { CreateMutexW(None, true, PCWSTR(m_name.as_ptr())) };
     let already = unsafe { windows::Win32::Foundation::GetLastError() } == windows::Win32::Foundation::WIN32_ERROR(183);
     let mutex_handle = match mutex_res {
         Ok(h) if already => {
             if !start_hidden {
-                let ev_name = to_wide(&format!("{}.ShowWindow", mutex_name));
+                let ev_name = to_wide(&scope.show_event_name());
                 if let Ok(ev) = unsafe { OpenEventW(EVENT_MODIFY_STATE, false, PCWSTR(ev_name.as_ptr())) } {
                     let _ = unsafe { SetEvent(ev) };
                     let _ = unsafe { CloseHandle(ev) };
@@ -373,7 +376,7 @@ pub fn run_native(config_path: Option<PathBuf>, mutex_name: &str, start_hidden: 
         Err(_) => HANDLE::default(),
     };
 
-    let ev_name = to_wide(&format!("{}.ShowWindow", mutex_name));
+    let ev_name = to_wide(&scope.show_event_name());
     let show_event = unsafe { CreateEventW(None, false, false, PCWSTR(ev_name.as_ptr())) }.ok();
     if let Some(ev) = show_event {
         let ev_val = ev.0 as isize;
@@ -447,6 +450,7 @@ pub fn run_native(config_path: Option<PathBuf>, mutex_name: &str, start_hidden: 
     let render = RenderContext::new(dpi);
     let mut app = Box::new(NativeApp {
         hwnd,
+        scope: scope.clone(),
         engine,
         render,
         thumbs: HashMap::new(),
@@ -1247,13 +1251,14 @@ impl NativeApp {
         self.update_progress = "准备下载安装包…".to_string();
         window::invalidate_rect(self.hwnd);
         let mh = hwnd_val(self.hwnd);
+        let staging_dir = self.scope.update_staging_dir();
         std::thread::spawn(move || {
             let res = update::download_and_stage(&info, None, |s| {
                 if let Ok(mut q) = update_queue().lock() {
                     q.push(UpdateMsg::Progress(s.to_string()));
                 }
                 let _ = unsafe { PostMessageW(hwnd_from_val(mh), WM_APP_NUI_UPDATE, WPARAM(0), LPARAM(0)) };
-            });
+            }, staging_dir);
             if let Ok(mut q) = update_queue().lock() {
                 q.push(UpdateMsg::Staged(res));
             }
@@ -1292,7 +1297,15 @@ impl NativeApp {
                     match res {
                         Ok(staged) => {
                             let ver = self.release.as_ref().map(|r| r.version.clone()).unwrap_or_default();
-                            match update::write_apply_script(&staged, &ver).and_then(|s| update::launch_apply_script(&s)) {
+                            let scope = self.scope.clone();
+                            match update::write_apply_script(
+                                &staged,
+                                &ver,
+                                scope.update_root(),
+                                scope.update_mutex_name(),
+                            )
+                            .and_then(|s| update::launch_apply_script(&s))
+                            {
                                 Ok(()) => {
                                     log("native_ui: update staged, quitting normally for restore");
                                     self.quit_now(); // 内部 engine.shutdown() 先还原全部目标
