@@ -84,6 +84,100 @@ pub fn parse_manifest(json: &str) -> Result<ReleaseInfo, String> {
     Ok(info)
 }
 
+/// 构建带代理支持的 HTTP 客户端：优先环境变量代理（HTTPS_PROXY/HTTP_PROXY），
+/// 其次 Windows 用户系统代理注册表（Clash 等开启系统代理时双击启动也能走代理，避免 GitHub 直连超时）。
+fn http_agent(timeout: std::time::Duration) -> ureq::Agent {
+    fn normalize_proxy(raw: &str) -> Option<String> {
+        let mut s = raw.trim().trim_end_matches(';').to_string();
+        if s.is_empty() || s.starts_with("socks") {
+            return None;
+        }
+        if s.contains('=') {
+            // Windows 注册表格式：http=127.0.0.1:7890;https=127.0.0.1:7890;
+            let lower = s.to_lowercase();
+            let https_pos = lower.find("https=");
+            let http_pos = lower.find("http=");
+            let pos = https_pos.or(http_pos)?;
+            let rest = &s[pos..];
+            let val = rest.split_once('=').map(|(_, v)| v.split(';').next().unwrap_or("")).unwrap_or("");
+            s = val.trim().to_string();
+        }
+        if s.is_empty() {
+            return None;
+        }
+        if !s.contains("://") {
+            s = format!("http://{s}");
+        }
+        Some(s)
+    }
+
+    fn env_proxy() -> Option<String> {
+        for k in ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"] {
+            if let Ok(v) = std::env::var(k) {
+                if let Some(p) = normalize_proxy(&v) {
+                    return Some(p);
+                }
+            }
+        }
+        None
+    }
+
+    fn registry_proxy() -> Option<String> {
+        use windows::Win32::System::Registry::*;
+        use windows::core::PCWSTR;
+        use crate::win32::to_wide;
+        let sub = to_wide(r"Software\Microsoft\Windows\CurrentVersion\Internet Settings");
+        let mut key = HKEY::default();
+        if unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, PCWSTR(sub.as_ptr()), 0, KEY_QUERY_VALUE, &mut key) }.is_err() {
+            return None;
+        }
+        let mut enable: u32 = 0;
+        let mut sz = core::mem::size_of::<u32>() as u32;
+        let en_ok = unsafe {
+            RegQueryValueExW(
+                key,
+                PCWSTR(to_wide("ProxyEnable").as_ptr()),
+                None,
+                None,
+                Some(&mut enable as *mut u32 as *mut u8),
+                Some(&mut sz),
+            )
+        }
+        .is_ok();
+        let mut result = None;
+        if en_ok && enable != 0 {
+            let mut buf = [0u16; 512];
+            let mut bsz = (buf.len() * 2) as u32;
+            if unsafe {
+                RegQueryValueExW(
+                    key,
+                    PCWSTR(to_wide("ProxyServer").as_ptr()),
+                    None,
+                    None,
+                    Some(buf.as_mut_ptr() as *mut u8),
+                    Some(&mut bsz),
+                )
+            }
+            .is_ok()
+            {
+                let len = (bsz as usize / 2).min(buf.len());
+                let s = String::from_utf16_lossy(&buf[..len]).trim_end_matches('\0').to_string();
+                result = normalize_proxy(&s);
+            }
+        }
+        let _ = unsafe { RegCloseKey(key) };
+        result
+    }
+
+    let mut b = ureq::AgentBuilder::new().timeout(timeout).try_proxy_from_env(false);
+    if let Some(p) = env_proxy().or_else(registry_proxy) {
+        if let Ok(proxy) = ureq::Proxy::new(&p) {
+            b = b.proxy(proxy);
+        }
+    }
+    b.build()
+}
+
 pub fn check_manifest() -> Result<ReleaseInfo, String> {
     let url = manifest_url();
     if let Some(path) = url.strip_prefix("file://") {
@@ -94,9 +188,7 @@ pub fn check_manifest() -> Result<ReleaseInfo, String> {
         let body = std::fs::read_to_string(&url).map_err(|e| format!("读取本地清单失败: {}", e))?;
         return parse_manifest(&body);
     }
-    let agent = ureq::AgentBuilder::new()
-        .timeout(std::time::Duration::from_secs(15))
-        .build();
+    let agent = http_agent(std::time::Duration::from_secs(15));
     let body = agent
         .get(&url)
         .set("User-Agent", &format!("WindowTinter-Updater/{}", env!("CARGO_PKG_VERSION")))
@@ -185,10 +277,8 @@ pub fn download_and_stage(
             zip_bytes = Some(bytes);
             break;
         }
-        let agent = ureq::AgentBuilder::new()
-            .timeout(std::time::Duration::from_secs(120))
-            .build();
-        match agent.get(url).call() {
+        let agent = http_agent(std::time::Duration::from_secs(120));
+        match agent.get(url).set("User-Agent", &format!("WindowTinter-Updater/{}", env!("CARGO_PKG_VERSION"))).call() {
             Ok(resp) => {
                 let mut buf = Vec::new();
                 let mut reader = resp.into_reader();
