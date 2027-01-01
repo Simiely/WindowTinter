@@ -111,7 +111,7 @@
 | 编号 | 级别 | L×I | 位置与剧本映射 | 问题与后果 | 状态 |
 |---|---|---|---|---|---|
 | P-17 | 🔴 真缺陷 | 4×4=**16** | C-04 / S-11,S-15,S-16 / `state.rs` `WM_CLOSE` | `MinimizeToTray=True` 时 `WM_CLOSE` 只藏面板。普通 `taskkill`（实测投递 `WM_CLOSE`）与关机/重启管理器补发 `WM_CLOSE` 都触发不了退出清理 → 对方超时 `TerminateProcess` 强杀 → `engine.shutdown` 不执行。 | 已修复（verified） |
-| P-18 → **P-18** | 🔴 真缺陷 | 4×4=**16** | S-04,S-07,S-13 / `effect_applier::capture_original_state` | 目标窗口 LWA alpha 属于窗口本身，跨进程实测子进程 `os._exit(1)` 后窗口仍残留 `alpha=128`。重启重绑把 128 当 `original_alpha`，此后**永远回不到 255**。 | 已修复（verified） |
+| P-18 | 🔴 真缺陷 | 4×4=**16** | S-04,S-07,S-13 / `effect_applier::capture_original_state` | 目标窗口 LWA alpha 属于窗口本身，跨进程实测子进程 `os._exit(1)` 后窗口仍残留 `alpha=128`。重启重绑把 128 当 `original_alpha`，此后**永远回不到 255**。 | 已修复（verified） |
 | P-19 | 🟡 UX | 5×2=**10** | 面板边缘缩放 / `register_class`、`WM_MOUSEMOVE`、缺 `WM_SETCURSOR` | 用户反馈「拖动边框后鼠标在窗口内显示拖动的箭头」。基线探针实测移入中心仍为 `IDC_SIZEWE`；`hCursor=NULL` + `WM_MOUSEMOVE` 不走 DefWindowProc + `SetCapture` 期间无 `WM_SETCURSOR` 共同造成。 | 已修复（verified） |
 | P-20 | 🟡 边界 | 2×5=**10** | S-15 / `update/mod.rs` `catch` 分支 | P-01 回滚写得过宽：预校验失败或旧进程未退出（尚未动 `$target`）时也用上次遗留的陈旧 `WindowTinter.exe.bak` 覆盖当前健康 `$target` 并尝试重启。 | 已修复（verified） |
 | P-21 | ⚪/🟢 平台回退 | 2×3=**6** | 多 DPI / Win10 兼容 / `WM_DPICHANGED`、自定义缩放 | 仅 Win10 无 DWM 圆角回退路径：启动设一次固定 `SetWindowRgn` 后不重算，拉伸或跨 DPI 改尺寸后右下被裁。 | 已修复（verified） |
@@ -163,3 +163,12 @@
 
 - 本轮 2 个 🔴、2 个 🟡、1 个 ⚪/🟢 全部修复并回归通过；P-01～P-16 既有回归测试保持全绿。
 - 奥卡姆拒改项与非可拦截强杀残余边界已记录证据与自愈路径。满足「无新增未闭环 🔴/🟡」停止准则，发版 **`v8.1.5`**。
+
+## 8. 发版与部署实测闭环（v8.1.5）
+
+- **GitHub 正式 Release**：提交 `4879d74` 推送 `main`；Release `v8.1.5` 为正式版（`isDraft=false`、`isPrerelease=false`、`--latest`）。资产 `WindowTinter-8.1.5-windows-x64.zip`（1,442,576 B，远端 digest 与本地 sha256 一致：`b1fabf61f743bf7aba7191660a6a28b6245bdb623993c0ed031b83b3090948f8`）与 `latest.json`（`version=8.1.5`）。zip 内 exe 大小 2,878,464 B，SHA256 `ecbbeae73ea09baf429385d2a26ad8b09cd69e45ca5d39f2d4bce839aeebe93d`。
+- **在线更新链路实测**：`update_probe`（静态 CRT release 构建）真实拉取 `latest.json` 识别 `8.1.5`，下载 zip 并校验 sha256 后解压至 staging，产物字节数与哈希均一致。
+- **本机正式实例原地升级（SoftwareManager 兼容路径）**：
+  - 旧 v8.1.4 实例（PID 45532）经托盘右键菜单「退出暗幕」优雅退出（退出码 0，日志记录 `core engine shutdown: all targets restored`），备份原 exe 至 `D:\Tool\WindowTinter\backup\WindowTinter-8.1.4.exe` 后原地覆盖 `D:\Tool\WindowTinter\WindowTinter.exe` 与工作区 `dist\WindowTinter.exe`（SHA256 与线上资产一致，PE 文件版本 `8.1.5.0`）。
+  - SoftwareManager 台账 `installed.json` 中 `windowtinter` 条目同步为 `version="8.1.5"`、新 sha256 与 `previous_version="8.1.4"`（原 JSON 已备份）；`HKCU Run\WindowTinter` 自启项未改动。
+  - 启动新实例后实测普通 `taskkill /PID`（不带 `/F`）在 **<1.5s 内以退出码 0 完成清理退出**，日志输出 `core engine shutdown: all targets restored` 与 `native_ui: exit and all targets restored`，证明 P-17 在真实生产配置（`MinimizeToTray=True`）下已闭环；重启后 `settings.json` 的 2 个目标配置与 `Enabled: True` 完整保留。
