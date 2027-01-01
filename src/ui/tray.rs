@@ -25,7 +25,8 @@ impl Tray {
         self.icon.show_balloon(title, body);
     }
 
-    pub fn show_menu(&self, hwnd: HWND, x: i32, y: i32, window_open: bool, enabled: bool) -> u32 {
+    /// 纯函数式弹出托盘菜单（不借用 NativeApp，避免 TrackPopupMenu 模态循环重入 WndProc）
+    pub fn show_menu(hwnd: HWND, x: i32, y: i32, window_open: bool, enabled: bool) -> u32 {
         crate::win32::menu::set_foreground_window(hwnd);
         let menu = PopupMenu::new();
         menu.item(

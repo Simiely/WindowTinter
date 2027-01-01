@@ -17,11 +17,9 @@ pub fn apply(
     dim_percent: i32,
 ) {
     diag_inc!(apply);
-    if let Err(e) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    crate::win32::ffi_guard(|| {
         apply_core(entry, visible, globally_enabled, backdrop_enabled, dim_percent)
-    })) {
-        log(&format!("EffectApplier.apply panicked: {:?}", e));
-    }
+    });
 }
 
 fn apply_core(

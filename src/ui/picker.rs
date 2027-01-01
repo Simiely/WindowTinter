@@ -18,34 +18,59 @@ pub const PICK_EVT_MOUSE_MOVE: usize = 1;
 pub const PICK_EVT_LEFT_CLICK: usize = 2;
 pub const PICK_EVT_CANCEL: usize = 3;
 
+#[derive(Clone, Copy)]
+pub struct PickEvent {
+    pub kind: usize,
+    pub x: i32,
+    pub y: i32,
+}
+
 thread_local! {
-    static PICK_EVENTS: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
+    static PICK_EVENTS: RefCell<Vec<PickEvent>> = const { RefCell::new(Vec::new()) };
     static PICKER_OWNER: std::cell::Cell<isize> = const { std::cell::Cell::new(0) };
 }
 
-fn push_event(kind: usize) {
-    PICK_EVENTS.with(|q| q.borrow_mut().push(kind));
+fn push_event(ev: PickEvent) {
+    PICK_EVENTS.with(|q| q.borrow_mut().push(ev));
 }
 
-pub fn drain_events() -> Vec<usize> {
+pub fn drain_events() -> Vec<PickEvent> {
     PICK_EVENTS.with(|q| std::mem::take(&mut *q.borrow_mut()))
 }
 
+/// WM_MOUSEMOVE / WM_LBUTTONDOWN 的 lParam 是 signed 客户区坐标（多屏可为负），
+/// 不能用 LOWORD/HIWORD 无符号截断；加上窗口屏幕原点即得屏幕坐标。
+fn event_point(lparam: LPARAM, origin: (i32, i32)) -> (i32, i32) {
+    let x = (lparam.0 as u64 & 0xFFFF) as i16 as i32;
+    let y = ((lparam.0 as u64 >> 16) & 0xFFFF) as i16 as i32;
+    (origin.0 + x, origin.1 + y)
+}
+
 unsafe extern "system" fn wnd_proc(h: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    let evt = match msg {
-        WM_MOUSEMOVE => Some(PICK_EVT_MOUSE_MOVE),
-        WM_LBUTTONDOWN => Some(PICK_EVT_LEFT_CLICK),
-        WM_RBUTTONDOWN | WM_RBUTTONUP | WM_CANCELMODE => Some(PICK_EVT_CANCEL),
-        WM_KEYDOWN if wparam.0 == VK_ESCAPE.0 as usize => Some(PICK_EVT_CANCEL),
-        _ => None,
-    };
-    if let Some(ev) = evt {
-        push_event(ev);
-        let owner = crate::win32::hwnd_from_val(PICKER_OWNER.with(|c| c.get()));
-        let _ = unsafe { PostMessageW(owner, WM_APP_PICKER_EVENT, wp(ev), lp(0)) };
-        return LRESULT(0);
-    }
-    window::def_window_proc(h, msg, wparam, lparam)
+    crate::win32::ffi_guard(|| {
+        let kind = match msg {
+            WM_MOUSEMOVE => Some(PICK_EVT_MOUSE_MOVE),
+            WM_LBUTTONDOWN => Some(PICK_EVT_LEFT_CLICK),
+            WM_RBUTTONDOWN | WM_RBUTTONUP | WM_CANCELMODE => Some(PICK_EVT_CANCEL),
+            WM_KEYDOWN if wparam.0 == VK_ESCAPE.0 as usize => Some(PICK_EVT_CANCEL),
+            _ => None,
+        };
+        if let Some(kind) = kind {
+            let (x, y) = if kind == PICK_EVT_CANCEL {
+                (0, 0)
+            } else {
+                let origin = window::get_window_rect(h)
+                    .map(|r| (r.left, r.top))
+                    .unwrap_or((0, 0));
+                event_point(lparam, origin)
+            };
+            push_event(PickEvent { kind, x, y });
+            let owner = crate::win32::hwnd_from_val(PICKER_OWNER.with(|c| c.get()));
+            let _ = unsafe { PostMessageW(owner, WM_APP_PICKER_EVENT, wp(kind), lp(0)) };
+            return LRESULT(0);
+        }
+        window::def_window_proc(h, msg, wparam, lparam)
+    })
 }
 
 fn register_class_once() {
@@ -183,13 +208,21 @@ impl Picker {
         self.on_mouse_move();
     }
 
+    /// 捕获被抢走时的周期性兜底轮询，此时没有鼠标消息坐标，读取当前光标。
     pub fn on_mouse_move(&mut self) {
+        let Some((x, y)) = window::get_cursor_pos() else {
+            return;
+        };
+        self.on_mouse_move_at(x, y);
+    }
+
+    pub fn on_mouse_move_at(&mut self, x: i32, y: i32) {
         let now = now_ms();
         if now.saturating_sub(self.last_check_ms) < 30 {
             return;
         }
         self.last_check_ms = now;
-        let h = self.window_at_cursor();
+        let h = self.window_at_point(x, y);
         if h == self.hovered {
             return;
         }
@@ -202,8 +235,8 @@ impl Picker {
         self.render();
     }
 
-    pub fn on_left_click(&mut self) -> bool {
-        let h = self.window_at_cursor();
+    pub fn on_left_click_at(&mut self, x: i32, y: i32) -> bool {
+        let h = self.window_at_point(x, y);
         if h != NULL_HWND {
             self.selected = Some(h);
             true
@@ -217,10 +250,7 @@ impl Picker {
         self.cancelled = true;
     }
 
-    fn window_at_cursor(&self) -> HWND {
-        let Some((x, y)) = window::get_cursor_pos() else {
-            return NULL_HWND;
-        };
+    fn window_at_point(&self, x: i32, y: i32) -> HWND {
         let mut h = window::window_from_point(x, y);
         if h == NULL_HWND || h == self.hwnd || h == self.owner || is_ignored(h) {
             h = NULL_HWND;
@@ -474,6 +504,16 @@ mod tests {
         assert!(super::is_ignored_shell_class("Progman"));
         assert!(!super::is_ignored_shell_class("Notepad"));
         assert!(!super::is_ignored_shell_class("Chrome_WidgetWin_1"));
+    }
+
+    #[test]
+    fn event_point_keeps_signed_client_coordinates() {
+        use windows::Win32::Foundation::LPARAM;
+        // x=-100, y=-30 打包为 WM_MOUSEMOVE 的 lParam（高/低 16 位有符号）
+        let packed = (((-30i32 as u16) as isize) << 16) | ((-100i32 as u16) as isize);
+        assert_eq!(super::event_point(LPARAM(packed), (-2560, 0)), (-2660, -30));
+        let packed2 = ((15isize) << 16) | 42;
+        assert_eq!(super::event_point(LPARAM(packed2), (1400, 680)), (1442, 695));
     }
 }
 

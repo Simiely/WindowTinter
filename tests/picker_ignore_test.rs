@@ -1,9 +1,10 @@
 //! P-04 根因回归：准星拾取器不得选中本进程任何窗口（黑底板/面板/辅助窗），跨进程正常窗口可正常拾取
+//! 坐标由事件显式注入，不依赖全局光标；测试窗口临时置顶以固定 Z 序，避免用户桌面干扰。
 use std::time::{Duration, Instant};
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
-    DestroyWindow, GetCursorPos, PostMessageW, SetCursorPos, SetWindowPos, ShowWindow,
-    HWND_TOP, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, WM_CLOSE, WINDOW_STYLE, WS_EX_TOOLWINDOW, WS_POPUP,
+    DestroyWindow, PostMessageW, SetWindowPos, ShowWindow, HWND_NOTOPMOST, HWND_TOPMOST, SW_SHOWNOACTIVATE,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, WM_CLOSE, WINDOW_STYLE, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 
 use window_tinter::ui::picker::Picker;
@@ -23,10 +24,10 @@ fn picker_ignores_own_process_but_picks_cross_process_window() {
     // 本进程内的黑底板窗口 + 本进程内普通辅助窗口（两者都不应被拾取）
     let bp = window::create_window(WS_EX_TOOLWINDOW, "WindowTinter.BlackPlate", "", WS_POPUP, 1400, 680, 300, 230, hinst);
     let own_helper = window::create_window(windows::Win32::UI::WindowsAndMessaging::WINDOW_EX_STYLE(0), "WtHelperOwnWindow", "own-helper", WINDOW_STYLE(WS_POPUP.0), 1400, 680, 300, 230, hinst);
-    // 把黑底板放在最上面覆盖 own_helper 区域外？分开位置避免互相遮挡：
+    // 分开位置避免互相遮挡；临时置顶固定 Z 序
     unsafe {
-        SetWindowPos(own_helper, HWND_TOP, 1750, 680, 300, 230, SWP_NOACTIVATE).unwrap();
-        SetWindowPos(bp, HWND_TOP, 1400, 680, 300, 230, SWP_NOACTIVATE).unwrap();
+        SetWindowPos(own_helper, HWND_TOPMOST, 1750, 680, 300, 230, SWP_NOACTIVATE).unwrap();
+        SetWindowPos(bp, HWND_TOPMOST, 1400, 680, 300, 230, SWP_NOACTIVATE).unwrap();
         ShowWindow(own_helper, SW_SHOWNOACTIVATE);
         ShowWindow(bp, SW_SHOWNOACTIVATE);
     }
@@ -61,39 +62,30 @@ fn picker_ignores_own_process_but_picks_cross_process_window() {
     }
     assert_ne!(np_hwnd, NULL_HWND, "notepad window not found");
 
-    let mut orig = POINT::default();
-    unsafe { let _ = GetCursorPos(&mut orig); }
-
     let result = std::panic::catch_unwind(|| {
         unsafe {
-            SetWindowPos(np_hwnd, HWND_TOP, 1400, 980, 300, 240, SWP_NOACTIVATE).unwrap();
+            SetWindowPos(np_hwnd, HWND_TOPMOST, 1400, 980, 300, 240, SWP_NOACTIVATE).unwrap();
         }
         // 1) 黑底板窗口上方：不得选中它
-        unsafe { SetCursorPos(1400 + 150, 680 + 115).unwrap(); }
-        std::thread::sleep(Duration::from_millis(150));
         {
             let mut p = Picker::open(NULL_HWND).expect("open picker over blackplate");
-            p.on_left_click();
+            p.on_left_click_at(1400 + 150, 680 + 115);
             assert!(p.selected != Some(bp), "picker must NOT select WindowTinter.BlackPlate");
             drop(p);
         }
 
         // 2) 本进程普通辅助窗口上方：同样按 PID 忽略
-        unsafe { SetCursorPos(1750 + 150, 680 + 115).unwrap(); }
-        std::thread::sleep(Duration::from_millis(150));
         {
             let mut p = Picker::open(NULL_HWND).expect("open picker over own helper");
-            p.on_left_click();
+            p.on_left_click_at(1750 + 150, 680 + 115);
             assert!(p.selected != Some(own_helper), "picker must NOT select own-process helper window");
             drop(p);
         }
 
         // 3) 跨进程记事本上方：应正常选中记事本
-        unsafe { SetCursorPos(1400 + 150, 980 + 120).unwrap(); }
-        std::thread::sleep(Duration::from_millis(150));
         {
             let mut p = Picker::open(NULL_HWND).expect("open picker over notepad");
-            let clicked = p.on_left_click();
+            let clicked = p.on_left_click_at(1400 + 150, 980 + 120);
             assert!(clicked, "cross-process notepad click should select");
             assert_eq!(p.selected, Some(np_hwnd), "should pick the notepad window");
             drop(p);
@@ -101,8 +93,11 @@ fn picker_ignores_own_process_but_picks_cross_process_window() {
     });
 
     unsafe {
-        let _ = SetCursorPos(orig.x, orig.y);
+        let flags = SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE;
+        let _ = SetWindowPos(np_hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, flags);
         let _ = PostMessageW(np_hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
+        let _ = SetWindowPos(bp, HWND_NOTOPMOST, 0, 0, 0, 0, flags);
+        let _ = SetWindowPos(own_helper, HWND_NOTOPMOST, 0, 0, 0, 0, flags);
         let _ = DestroyWindow(bp);
         let _ = DestroyWindow(own_helper);
     }

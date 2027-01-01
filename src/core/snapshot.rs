@@ -16,6 +16,19 @@ const PW_RENDERFULLCONTENT: u32 = 0x0000_0002;
 const TIMEOUT_MS: u64 = 3000;
 const QUEUE_CAPACITY: usize = 8;
 const COOLDOWN_MS: u64 = 60_000;
+/// done/expired 是单调 id 的只增集合：常驻运行时按水位线有界裁剪，避免慢泄漏
+const ID_SET_LIMIT: usize = 1024;
+const ID_SET_KEEP: usize = 512;
+
+fn prune_ids(set: &mut HashSet<u64>) {
+    if set.len() <= ID_SET_LIMIT {
+        return;
+    }
+    let mut ids: Vec<u64> = set.iter().copied().collect();
+    ids.sort_unstable();
+    let cutoff = ids[ids.len() - ID_SET_KEEP];
+    set.retain(|&id| id > cutoff);
+}
 
 #[derive(Clone, Debug)]
 pub struct SnapshotImage {
@@ -95,6 +108,8 @@ impl SnapshotWorker {
                 };
                 let mut st = worker_state.lock().unwrap();
                 st.current = None;
+                prune_ids(&mut st.done);
+                prune_ids(&mut st.expired);
                 if st.done.insert(job.id) {
                     let failed = image.is_none();
                     worker_results.lock().unwrap().push(SnapshotResult {
@@ -156,6 +171,8 @@ impl SnapshotWorker {
                     if st.cooldown_until.len() > 32 {
                         st.cooldown_until.retain(|_, &mut until| until > now);
                     }
+                    prune_ids(&mut st.done);
+                    prune_ids(&mut st.expired);
                     for (id, key, failed) in to_expire {
                         if st.done.insert(id) {
                             wd_results.lock().unwrap().push(SnapshotResult {
@@ -385,3 +402,22 @@ pub fn log_snapshot(msg: &str) {
 
 #[allow(dead_code)]
 fn unused_rect(_: Rect) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn id_sets_are_bounded_and_keep_recent_ids() {
+        let mut done: HashSet<u64> = (1..=2000).collect();
+        let mut expired: HashSet<u64> = (1..=2000).map(|i| i * 2).collect();
+        prune_ids(&mut done);
+        prune_ids(&mut expired);
+        assert!(done.len() <= ID_SET_KEEP, "done len={}", done.len());
+        assert!(done.contains(&2000));
+        assert!(!done.contains(&1));
+        assert!(expired.len() <= ID_SET_KEEP, "expired len={}", expired.len());
+        assert!(expired.contains(&4000));
+        assert!(!expired.contains(&2));
+    }
+}

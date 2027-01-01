@@ -12,10 +12,12 @@ const CLASS_NAME: &str = "WindowTinter.BlackPlate";
 const WS_EX_TOOLWINDOW_VAL: WINDOW_EX_STYLE = WINDOW_EX_STYLE(0x0000_0080);
 
 unsafe extern "system" fn wnd_proc(h: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    if msg == WM_DPICHANGED {
-        return LRESULT(0);
-    }
-    window::def_window_proc(h, msg, wparam, lparam)
+    crate::win32::ffi_guard(|| {
+        if msg == WM_DPICHANGED {
+            return LRESULT(0);
+        }
+        window::def_window_proc(h, msg, wparam, lparam)
+    })
 }
 
 fn register_class_once() {
@@ -97,11 +99,7 @@ impl BlackPlate {
     }
 
     pub fn ensure_behind(&mut self, target: HWND, r: Rect) {
-        if let Err(e) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            self.ensure_behind_core(target, r)
-        })) {
-            log(&format!("BlackPlate.ensure_behind panicked: {:?}", e));
-        }
+        crate::win32::ffi_guard(|| self.ensure_behind_core(target, r));
     }
 
     fn ensure_behind_core(&mut self, target: HWND, r: Rect) {

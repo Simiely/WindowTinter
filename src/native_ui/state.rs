@@ -91,6 +91,63 @@ fn update_queue() -> &'static Mutex<Vec<UpdateMsg>> {
 
 thread_local! {
     static APP_PTR: Cell<*mut NativeApp> = const { Cell::new(std::ptr::null_mut()) };
+    /// 模态操作请求：在消息循环中（不在 &mut NativeApp 借用内）执行，避免模态循环重入 WndProc
+    static PENDING_MODAL: Cell<Option<ModalAction>> = const { Cell::new(None) };
+}
+
+#[derive(Clone, Copy)]
+enum ModalAction {
+    ConfirmRemove(usize),
+    TrayMenu,
+}
+
+fn with_app<R>(f: impl FnOnce(&mut NativeApp) -> R) -> Option<R> {
+    APP_PTR.with(|cell| {
+        let p = cell.get();
+        if p.is_null() {
+            None
+        } else {
+            Some(f(unsafe { &mut *p }))
+        }
+    })
+}
+
+fn run_pending_modal(hwnd: HWND) {
+    let Some(action) = PENDING_MODAL.with(|c| c.take()) else {
+        return;
+    };
+    match action {
+        ModalAction::ConfirmRemove(i) => {
+            let name = with_app(|app| {
+                app.engine
+                    .targets()
+                    .into_iter()
+                    .find(|c| c.index == i)
+                    .map(|c| c.display_name)
+                    .unwrap_or_default()
+            });
+            let Some(name) = name else { return };
+            let text = to_wide(&format!("从列表移除「{}」并立即还原该窗口？", name));
+            let cap = to_wide("移除目标 · 暗幕");
+            let ans = unsafe {
+                MessageBoxW(hwnd, PCWSTR(text.as_ptr()), PCWSTR(cap.as_ptr()), MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2)
+            };
+            if ans == IDYES {
+                let _ = with_app(|app| app.confirm_remove(i));
+            }
+        }
+        ModalAction::TrayMenu => {
+            let Some((pos, open, enabled)) = with_app(|app| {
+                window::get_cursor_pos().map(|p| (p, app.is_open(), app.engine.settings.enabled))
+            })
+            .flatten()
+            else {
+                return;
+            };
+            let cmd = crate::ui::tray::Tray::show_menu(hwnd, pos.0, pos.1, open, enabled);
+            let _ = with_app(|app| app.apply_tray_command(cmd));
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -456,6 +513,7 @@ pub fn run_native(config_path: Option<PathBuf>, mutex_name: &str, start_hidden: 
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
+        run_pending_modal(hwnd);
     }
 
     app.cleanup();
@@ -674,31 +732,34 @@ impl NativeApp {
         }
     }
 
-    pub fn show_tray_menu(&mut self) {
-        if let Some((x, y)) = window::get_cursor_pos() {
-            let open = self.is_open();
-            let enabled = self.engine.settings.enabled;
-            let cmd = self.tray.as_ref().map(|tr| tr.show_menu(self.hwnd, x, y, open, enabled)).unwrap_or(0);
-            match cmd {
-                TRAY_ID_TOGGLE => self.toggle_window(),
-                TRAY_ID_PICK => {
-                    self.show_main();
-                    self.start_picker();
-                }
-                TRAY_ID_UPDATE => {
-                    self.show_main();
-                    self.view = View::Settings;
-                    self.start_update_check();
-                }
-                TRAY_ID_ENABLE => {
-                    let next = !self.engine.settings.enabled;
-                    self.engine.set_global_enabled(next);
-                    self.sync_tray_tip();
-                }
-                TRAY_ID_EXIT => self.quit_now(),
-                _ => {}
+    pub fn apply_tray_command(&mut self, cmd: u32) {
+        match cmd {
+            TRAY_ID_TOGGLE => self.toggle_window(),
+            TRAY_ID_PICK => {
+                self.show_main();
+                self.start_picker();
             }
+            TRAY_ID_UPDATE => {
+                self.show_main();
+                self.view = View::Settings;
+                self.start_update_check();
+            }
+            TRAY_ID_ENABLE => {
+                let next = !self.engine.settings.enabled;
+                self.engine.set_global_enabled(next);
+                self.sync_tray_tip();
+            }
+            TRAY_ID_EXIT => self.quit_now(),
+            _ => {}
         }
+    }
+
+    pub fn confirm_remove(&mut self, i: usize) {
+        self.engine.remove_target(i);
+        self.expanded = remap_index_after_remove(self.expanded, i);
+        self.selected = remap_index_after_remove(self.selected, i);
+        self.expand_dirty = self.expanded.is_some();
+        self.set_notice("目标已移除并还原".into());
     }
 
     // ── 文本编辑与光标 ──
@@ -1005,17 +1066,8 @@ impl NativeApp {
             }
             Action::RestoreGlobalCard(i) => self.engine.restore_global(Some(i)),
             Action::RemoveCard(i) => {
-                let name = self.engine.targets().into_iter().find(|c| c.index == i).map(|c| c.display_name).unwrap_or_default();
-                let text = to_wide(&format!("从列表移除「{}」并立即还原该窗口？", name));
-                let cap = to_wide("移除目标 · 暗幕");
-                let ans = unsafe { MessageBoxW(self.hwnd, PCWSTR(text.as_ptr()), PCWSTR(cap.as_ptr()), MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) };
-                if ans == IDYES {
-                    self.engine.remove_target(i);
-                    self.expanded = remap_index_after_remove(self.expanded, i);
-                    self.selected = remap_index_after_remove(self.selected, i);
-                    self.expand_dirty = self.expanded.is_some();
-                    self.set_notice("目标已移除并还原".into());
-                }
+                // 模态确认框在消息循环中（借用外）执行，避免 Modal 消息循环重入 WndProc
+                PENDING_MODAL.with(|c| c.set(Some(ModalAction::ConfirmRemove(i))));
             }
             Action::RebindNow(i) => {
                 let name = self.engine.targets().into_iter().find(|c| c.index == i).map(|c| c.display_name).unwrap_or_default();
@@ -1120,9 +1172,9 @@ impl NativeApp {
         }
         for ev in picker::drain_events() {
             if let Some(p) = self.picker.as_mut() {
-                match ev {
-                    x if x == picker::PICK_EVT_MOUSE_MOVE => p.on_mouse_move(),
-                    x if x == picker::PICK_EVT_LEFT_CLICK => { p.on_left_click(); }
+                match ev.kind {
+                    x if x == picker::PICK_EVT_MOUSE_MOVE => p.on_mouse_move_at(ev.x, ev.y),
+                    x if x == picker::PICK_EVT_LEFT_CLICK => { p.on_left_click_at(ev.x, ev.y); }
                     x if x == picker::PICK_EVT_CANCEL => p.on_cancel(),
                     _ => {}
                 }
@@ -1594,7 +1646,7 @@ impl NativeApp {
                 if ev == WM_LBUTTONUP || ev == WM_LBUTTONDBLCLK {
                     self.toggle_window();
                 } else if ev == WM_RBUTTONUP || ev == WM_CONTEXTMENU {
-                    self.show_tray_menu();
+                    PENDING_MODAL.with(|c| c.set(Some(ModalAction::TrayMenu)));
                 }
                 return LRESULT(0);
             }
@@ -1637,13 +1689,21 @@ impl NativeApp {
 }
 
 pub unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    APP_PTR.with(|cell| {
-        let p = cell.get();
-        if p.is_null() {
-            window::def_window_proc(hwnd, msg, wparam, lparam)
-        } else {
-            (&mut *p).handle_message(hwnd, msg, wparam, lparam)
-        }
+    crate::win32::ffi_guard(|| {
+        let Some(_guard) = crate::win32::enter_callback() else {
+            // 同步 SendMessage / 模态循环重入：不构造第二个 &mut NativeApp，
+            // 仅标记脏并交给默认过程；外层返回后由 TIMER_IDLE_POLL 收敛
+            UI_DIRTY.store(true, Ordering::Relaxed);
+            return window::def_window_proc(hwnd, msg, wparam, lparam);
+        };
+        APP_PTR.with(|cell| {
+            let p = cell.get();
+            if p.is_null() {
+                window::def_window_proc(hwnd, msg, wparam, lparam)
+            } else {
+                (&mut *p).handle_message(hwnd, msg, wparam, lparam)
+            }
+        })
     })
 }
 

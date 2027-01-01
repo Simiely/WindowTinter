@@ -169,7 +169,18 @@ pub struct EffectEngine {
 // ─────────────────────────── 宿主消息窗口 ───────────────────────────
 
 unsafe extern "system" fn host_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    ENGINE_PTR.with(|cell| {
+    crate::win32::ffi_guard(|| {
+        let Some(_guard) = crate::win32::enter_callback() else {
+            // 重入：仅回投无指针载荷的核心消息，绝不构造第二个 &mut EffectEngine
+            if matches!(
+                msg,
+                WM_APP_TICK | WM_CORE_WINEVENT | WM_CORE_ENTRY_UPDATE | WM_APP_SNAPSHOT_RESULT | WM_TIMER
+            ) {
+                let _ = unsafe { PostMessageW(hwnd, msg, wp(wparam.0), lp(lparam.0)) };
+            }
+            return LRESULT(0);
+        };
+        ENGINE_PTR.with(|cell| {
         let p = cell.get();
         if p.is_null() {
             return window::def_window_proc(hwnd, msg, wparam, lparam);
@@ -219,6 +230,7 @@ unsafe extern "system" fn host_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lp
             WM_CLOSE => LRESULT(0),
             _ => window::def_window_proc(hwnd, msg, wparam, lparam),
         }
+        })
     })
 }
 
@@ -231,9 +243,10 @@ unsafe extern "system" fn win_event_cb(
     _thread: u32,
     _time: u32,
 ) {
-    if id_object != 0 || id_child != 0 || hwnd.0.is_null() {
-        return;
-    }
+    crate::win32::ffi_guard(|| {
+        if id_object != 0 || id_child != 0 || hwnd.0.is_null() {
+            return;
+        }
     let host_val = HOST_FOR_HOOKS.with(|c| c.get());
     if host_val == 0 {
         return;
@@ -264,6 +277,7 @@ unsafe extern "system" fn win_event_cb(
         };
         let _ = unsafe { PostMessageW(target, WM_CORE_WINEVENT, wp(kind), lp(hwnd_val(hwnd))) };
     }
+    })
 }
 
 fn effective_corner_of(settings: &Settings, info: &TargetInfo) -> i32 {

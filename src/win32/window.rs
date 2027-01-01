@@ -184,8 +184,10 @@ pub fn enum_windows<F: FnMut(HWND) -> bool>(mut f: F) {
         h: HWND,
         lparam: LPARAM,
     ) -> windows::Win32::Foundation::BOOL {
-        let f = &mut *(lparam.0 as *mut &mut dyn FnMut(HWND) -> bool);
-        windows::Win32::Foundation::BOOL(f(h) as i32)
+        crate::win32::ffi_guard(|| {
+            let f = &mut *(lparam.0 as *mut &mut dyn FnMut(HWND) -> bool);
+            windows::Win32::Foundation::BOOL(f(h) as i32)
+        })
     }
     let mut cb: &mut dyn FnMut(HWND) -> bool = &mut f;
     let _ = unsafe {
