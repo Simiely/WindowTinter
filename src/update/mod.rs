@@ -413,10 +413,23 @@ try {{
   $sha = (Get-FileHash $tmpTarget -Algorithm SHA256).Hash.ToLowerInvariant()
   if ($item.Length -ne $expectSize -or $sha -ne $expectSha) {{ throw '替换前临时文件校验失败' }}
   if (Test-Path $backup) {{ Remove-Item $backup -Force }}
-  if (Test-Path $target) {{
-    [System.IO.File]::Replace($tmpTarget, $target, $backup)
-  }} else {{
-    Move-Item $tmpTarget $target -Force
+  # 杀软/索引器/句柄短时占用会返回共享冲突(32)或拒绝访问(5)：有限重试（最多 10 次，每次间隔 200ms），其余错误立即进入外层 catch
+  for ($swapTry = 1; $swapTry -le 10; $swapTry++) {{
+    try {{
+      if (Test-Path $target) {{
+        [System.IO.File]::Replace($tmpTarget, $target, $backup)
+      }} else {{
+        Move-Item $tmpTarget $target -Force
+      }}
+      break
+    }} catch {{
+      $ex = $_.Exception
+      $hr = $ex.HResult
+      while ($ex.InnerException) {{ $ex = $ex.InnerException; $hr = $ex.HResult }}
+      $code = $hr -band 0xFFFF
+      if (($code -ne 32 -and $code -ne 5) -or $swapTry -ge 10) {{ throw }}
+      Start-Sleep -Milliseconds 200
+    }}
   }}
   # 只有本次替换已真正发生才置位，后续 catch 只允许从本次新建的 .bak 回滚
   $swapped = $true
@@ -531,7 +544,7 @@ mod tests {
     }
 
     #[test]
-    fn apply_script_verifies_before_swap_and_always_rolls_back() {
+    fn apply_script_verifies_before_swap_and_rolls_back_after_swap() {
         let body = build_apply_script_body(
             std::path::Path::new(r"C:\App"),
             std::path::Path::new(r"C:\App\update\staging"),
@@ -554,6 +567,8 @@ mod tests {
         assert!(body.contains("$swapped = $true"));
         assert!(body.contains("if ($swapped -and (Test-Path $backup)) { Copy-Item $backup $target -Force }"));
         assert!(body.contains("$version = '8.1.4'"));
+        assert!(body.contains("$swapTry -ge 10"));
+        assert!(body.contains("$code -ne 32 -and $code -ne 5"));
     }
 
     #[test]
@@ -572,7 +587,8 @@ mod tests {
         assert!(body.contains("New-Object System.Threading.Mutex($false, 'Local\\WT.''test')"));
     }
 
-    /// 真实调用 Windows 脚本宿主做 3 种故障注入：A 校验失败不动原文件；B $target 已存在残缺内容时强制回滚；C 正常替换成功
+    /// 真实调用 Windows 脚本宿主做 5 种故障注入：A 预校验哈希不符不动原文件/不建 .bak；B 替换后目标损坏强制回滚（生成 .bak）；
+    /// C 正常替换成功；D 预置陈旧 .bak 时预校验失败不得覆盖目标或改写旧 .bak；E 旧进程未退出中止且不动目标/不建 .bak。
     #[test]
     fn apply_script_fault_injection_real_host() {
         let base = std::env::temp_dir().join(format!("wt_upd_fi_{}", std::process::id()));
@@ -630,40 +646,115 @@ mod tests {
                 .stderr(std::process::Stdio::null())
                 .status()
                 .expect("run script host");
-            assert!(status.success(), "script host exit non-zero for {}", mode);
             std::thread::sleep(std::time::Duration::from_millis(800));
+            let log_text = std::fs::read_to_string(&log_path).unwrap_or_default();
+            assert!(status.success(), "script host exit non-zero for {} (status={} log=\n{})", mode, status, log_text);
 
             let final_bytes = std::fs::read(app.join("WindowTinter.exe")).unwrap();
             let expect_new = mode == "C_happy";
             assert_eq!(
                 final_bytes == new_bytes,
                 expect_new,
-                "mode={} target content mismatch (should_be_new={})",
-                mode, expect_new
+                "mode={} target content mismatch (should_be_new={}) log=\n{}",
+                mode, expect_new, log_text
             );
-            assert_eq!(final_bytes == orig_bytes, !expect_new, "mode={} rollback must restore exact original", mode);
+            assert_eq!(final_bytes == orig_bytes, !expect_new, "mode={} rollback must restore exact original log=\n{}", mode, log_text);
 
             // 不残留临时替换文件（.new.tmp 必须已清理）
             let tmp_path = app.join("WindowTinter.new.tmp");
-            assert!(!tmp_path.exists(), "mode={} leftover WindowTinter.new.tmp", tmp_path.display());
+            assert!(!tmp_path.exists(), "mode={} leftover WindowTinter.new.tmp log=\n{}", tmp_path.display(), log_text);
 
             if mode == "D_stale_bak_pre_swap_fail" {
                 // 预校验阶段失败时连 .bak 都不应被改写或用于覆盖 $target
                 assert_eq!(
                     std::fs::read(app.join("WindowTinter.exe.bak")).unwrap(),
-                    b"STALE_OLD_VERSION_BYTES"
+                    b"STALE_OLD_VERSION_BYTES",
+                    "mode={} stale .bak changed log=\n{}",
+                    mode, log_text
                 );
             } else if mode == "E_old_pid_alive" {
-                assert!(!app.join("WindowTinter.exe.bak").exists(), "pre-swap failure must not create .bak");
+                assert!(!app.join("WindowTinter.exe.bak").exists(), "pre-swap failure must not create .bak log=\n{}", log_text);
             } else if mode == "C_happy" {
                 // 证明 ReplaceFile 备份的就是替换前的旧 exe
                 let bak_bytes = std::fs::read(app.join("WindowTinter.exe.bak")).unwrap();
-                assert_eq!(bak_bytes, orig_bytes);
+                assert_eq!(bak_bytes, orig_bytes, "mode={} .bak is not original bytes log=\n{}", mode, log_text);
             } else {
-                assert!(!app.join("WindowTinter.exe.bak").exists() && mode == "A_bad_sha"
-                    || app.join("WindowTinter.exe.bak").exists() && mode == "B_partial_target");
+                // 仅 A（预校验失败）无 .bak，B（替换后注入失败已回滚）有 .bak
+                let bak_exists = app.join("WindowTinter.exe.bak").exists();
+                assert_eq!(bak_exists, mode == "B_partial_target", "mode={} unexpected .bak existence={} log=\n{}", mode, bak_exists, log_text);
             }
         }
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn apply_script_retries_transient_target_lock() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let base = std::env::temp_dir().join(format!("wt_upd_lock_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let app = base.join("app");
+        let staged = base.join("staged");
+        std::fs::create_dir_all(&app).unwrap();
+        std::fs::create_dir_all(&staged).unwrap();
+        let sys32 = std::env::var("SystemRoot").unwrap() + r"\System32";
+        let orig_bytes = std::fs::read(format!(r"{}\whoami.exe", sys32)).unwrap();
+        let new_bytes = std::fs::read(format!(r"{}\hostname.exe", sys32)).unwrap();
+        std::fs::write(app.join("WindowTinter.exe"), &orig_bytes).unwrap();
+        std::fs::write(staged.join("WindowTinter.exe"), &new_bytes).unwrap();
+
+        // 以 FILE_SHARE_NONE 独占目标 exe，模拟杀软/索引器短时占用；1 秒后由线程释放（脚本最多重试约 1.8s）
+        let lock_file = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(app.join("WindowTinter.exe"))
+            .expect("lock target exe");
+        let lock_thread = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(1000));
+            drop(lock_file);
+        });
+
+        let log_path = app.join("update.log");
+        let good_sha = hex_sha256(&new_bytes);
+        // 独立互斥体名，避免与并行运行的故障注入测试争用同一把更新互斥体
+        let body = build_apply_script_body(
+            &app,
+            &staged,
+            &log_path,
+            999999,
+            new_bytes.len(),
+            &good_sha,
+            "8.1.8",
+            "Local\\WindowTinter.UpdateApply.LockRetryTest",
+        );
+        let script_path = app.join("apply.ps1");
+        let mut out = vec![0xEF, 0xBB, 0xBF];
+        out.extend_from_slice(body.as_bytes());
+        std::fs::write(&script_path, out).unwrap();
+
+        let output = std::process::Command::new("powershell.exe")
+            .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
+            .arg(&script_path)
+            .output()
+            .expect("run script host");
+        lock_thread.join().unwrap();
+        let log_text = std::fs::read_to_string(&log_path).unwrap_or_default();
+        assert!(
+            output.status.success(),
+            "script host failed: stderr={} log={}",
+            String::from_utf8_lossy(&output.stderr),
+            log_text
+        );
+        assert_eq!(
+            std::fs::read(app.join("WindowTinter.exe")).unwrap(),
+            new_bytes,
+            "transient lock must be retried until swap succeeds log=\n{}",
+            log_text
+        );
+        assert_eq!(
+            std::fs::read(app.join("WindowTinter.exe.bak")).unwrap(),
+            orig_bytes
+        );
+        assert!(!app.join("WindowTinter.new.tmp").exists());
         let _ = std::fs::remove_dir_all(&base);
     }
 }

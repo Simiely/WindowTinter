@@ -2,12 +2,26 @@
 
 版本号唯一来源为 `Cargo.toml` 的 `package.version`（运行时显示 `env!("CARGO_PKG_VERSION")`，PE 资源版本由 `build.rs` 自动生成）。
 
+## 未发布（main）
+
+以下改动已在 main 工作区/源码完成，**不包含在已发布的 v8.1.8 安装包中**（版本号未 bump，仍显示 8.1.8）：
+
+### 在线更新替换重试（P-26）
+- 根因：GitHub Actions run `53136651672` 无头门禁中 `apply_script_fault_injection_real_host` 的 B 用例在 `[System.IO.File]::Replace` 替换前遭遇外部进程（杀软/索引器等）瞬时文件占用（Win32 错误码 32 `ERROR_SHARING_VIOLATION` 或 5 `ERROR_ACCESS_DENIED`），因 `$swapped=false` 正确地未回滚，但测试断言假定 B 必生成 `.bak` 而失败。
+- 修复：更新脚本对原子替换步骤（`File.Replace` / `Move-Item`）仅针对 Win32 错误码 32/5 做有限重试（最多 10 次、每次间隔 200ms，沿 InnerException 链取最内层 HResult 低 16 位判断）；其余错误立即 `throw` 进入外层 catch，保持「仅 `$swapped=true` 且 `.bak` 存在才回滚」（P-20）不变。
+- 测试：新增 `apply_script_retries_transient_target_lock`（以独占句柄锁定目标 exe 1 秒模拟瞬时占用，验证重试后替换成功、`.bak` 为原字节且无 `.tmp` 残留），测试使用独立更新互斥体名避免并行脚本测试互相 `exit 0` 跳过。main 全量测试变为 **48 项（44 lib + 3 core_engine + 1 picker）**（v8.1.8 发布时为 47 项）。
+
+### 测试与门禁可观测性
+- `apply_script_fault_injection_real_host` 注释更正为实际的 A–E 五组模式说明，断言失败统一附带 `update.log` 内容；单测 `apply_script_verifies_before_swap_and_always_rolls_back` 更名为 `apply_script_verifies_before_swap_and_rolls_back_after_swap` 以匹配 P-20 语义。
+- `tools/accept_local.py` 桌面前置自检显式调用 `SetProcessDPIAware()`，按物理像素读取虚拟屏幕范围，避免高 DPI 缩放下虚拟坐标口径不一致。
+- 全量校验文档并修正漂移：重写安装目录 `使用说明.txt`（替换旧 v7.6.0/.NET 版说明）；修正 P-22 归因与清理策略描述、测试数量口径、历史走查归档标注一致性，补录 P-26。
+
 ## v8.1.8 — 2027-01-01
 
 边界可靠性、实例隔离、运行时内存与验证门禁加固版。
 
 ### 回调边界与失败语义
-- **统一 Win32 回调边界**：`wnd_proc`/钩子统一经 `ffi_guard` 捕获 panic，`CallbackGuard`（RAII）拒绝重入并延迟重放同线程重入消息；模态调用移出 `&mut NativeApp` 借用窗口，经 `PENDING_MODAL` + `run_pending_modal` 调度，消除回调重入导致的未定义借用。
+- **统一 Win32 回调边界**：`wnd_proc`/钩子统一经 `ffi_guard` 捕获 panic，`CallbackGuard`（RAII）拒绝重入；主窗口重入时仅置 `UI_DIRTY` 交 `TIMER_IDLE_POLL` 收敛，引擎宿主仅回投无指针载荷的核心消息，不构造第二个 `&mut`。模态调用移出 `&mut NativeApp` 借用窗口，经 `PENDING_MODAL` + `run_pending_modal` 调度，消除回调重入导致的未定义借用。
 - **边界失败不再 panic**：`SnapshotWorker` 互斥锁全部改用 `lock_recover()`（worker/watchdog 持锁 panic 后缩略图仍可继续工作）；`RenderContext` 的 Direct2D/DirectWrite/DIB/渲染目标初始化与全部绘制入口改为可失败降级，失败只记录一次日志（`log_fault_once`）并停用绘制，不再 `unwrap` 崩溃；`view.rs` 卡片几何 O(n²) `find(...).unwrap()` 改为同序 zip。
 
 ### 拾取坐标显式化
@@ -24,7 +38,7 @@
 ### 验证门禁分层
 - 新增 `.github/workflows/ci.yml`：`windows-latest` 无头门禁运行 `cargo test --locked --lib`、`cargo check --locked --examples`、静态 CRT Release 构建。
 - 新增 `tools/accept_local.py`：本地一键验收（未锁定交互桌面与虚拟屏幕范围自检 → 全量 `cargo test --offline` 多轮 → 静态 CRT Release 构建 → 独立实例冷/热启动 + `WM_CLOSE` 优雅退出冒烟，输出 `target/acceptance-report.json`），详见 `docs/10-testing.md`。
-- 交付验证：`cargo test --offline` 43 lib + 3 core_engine + 1 picker = 47 项全绿，连续 3 轮通过；`examples` 编译通过；一键验收隔离冒烟热启动 28.8ms、优雅退出约 530ms、退出码 0、日志无 panic。
+- 交付验证：`cargo test --offline` 43 lib + 3 core_engine + 1 picker = 47 项全绿，连续 3 轮通过；`examples` 编译通过；一键验收隔离冒烟热启动 30.4ms、优雅退出约 521ms、退出码 0、日志无 panic。
 
 ## v8.1.7 — 2027-01-01
 
@@ -49,7 +63,7 @@
 
 ## v8.1.5 — 2027-01-01
 
-第 3 轮场景走查（奥卡姆剃刀 + 官方契约 + 本机实测复审）修复版。闭环 5 个新问题（3 项核心根因统一在「进程终止与残留状态」因果链上），奥卡姆拒绝 1 项非必要改动（P-22）。坑库详见 `docs/09-pitfalls.md`，报告见 `docs/walkthrough/report.md`。
+第 3 轮场景走查（奥卡姆剃刀 + 官方契约 + 本机实测复审）修复版。闭环 5 个新问题（3 项核心根因统一在「进程终止与残留状态」因果链上），奥卡姆当时拒绝 1 项非必要改动（P-22；后于 v8.1.8 以有界裁剪方式纳入）。坑库详见 `docs/09-pitfalls.md`，报告见 `docs/walkthrough/report.md`。
 
 ### 关键修复
 - **P-19 边框拖拽后光标卡在缩放箭头**（用户实测反馈）：`register_class` 默认光标由 NULL 改为标准箭头；新增 `WM_SETCURSOR` 处理与非拖拽 `WM_MOUSEMOVE` 光标同步；松手释放捕获立即恢复箭头；边框判据 `border_hit_ht` 与 `nc_hit_test` 共用。
@@ -63,7 +77,7 @@
 场景走查（`scenario-walkthrough` v3）+ 根因复审修复版。共闭环 15 项已确认问题，排除 1 项误报候选（P-11），详细证据与坑库见 `docs/09-pitfalls.md` 与 `docs/walkthrough/`。
 
 ### 关键修复（🔴）
-- **P-01 在线更新回滚漏洞**：废弃直接覆盖 `$target` 再校验的两步写法，改为同目录 `WindowTinter.new.tmp` 先校验 size/SHA256，再经 `[System.IO.File]::Replace`（Win32 `ReplaceFileW`）单次原子替换并自动备份；`catch` 无条件从 `.bak` 回滚并重启。
+- **P-01 在线更新回滚漏洞**：废弃直接覆盖 `$target` 再校验的两步写法，改为同目录 `WindowTinter.new.tmp` 先校验 size/SHA256，再经 `[System.IO.File]::Replace`（Win32 `ReplaceFileW`）单次原子替换并自动备份；`catch` 从 `.bak` 回滚并重启（v8.1.5 起按 P-20 收紧为仅 `$swapped` 后回滚）。
 - **P-02 持久化静默失败**：`Settings::save_to` / `apply_start_with_windows` 返回 `bool`；引擎写盘失败限频弹可见告警（重启后还原提示），开机自启注册表写入失败自动回滚内存开关态。
 - **P-04 拾取误选自家黑底板与隐藏窗**：拾取器按本进程 PID 权威排除所有自身窗口（覆盖未来新增窗口类型），并过滤 DWM `cloaked` 窗口。
 

@@ -53,6 +53,8 @@ def check_desktop() -> None:
     if os.name != "nt":
         fail("本脚本只支持 Windows 桌面")
     u = ctypes.windll.user32
+    # 统一按物理像素读取虚拟屏幕范围（与 SetWindowPos/WindowFromPoint 的屏幕坐标一致，避免 DPI 虚拟化）
+    u.SetProcessDPIAware()
     u.OpenInputDesktop.argtypes = [wt.DWORD, wt.BOOL, wt.DWORD]
     u.OpenInputDesktop.restype = wt.HANDLE
     u.CloseDesktop.argtypes = [wt.HANDLE]

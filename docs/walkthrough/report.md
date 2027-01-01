@@ -1,4 +1,12 @@
-# WindowTinter 场景走查报告（第 1 轮）
+# WindowTinter 场景走查报告（第 1–3 轮，历史归档）
+
+> **归档状态（2027-01-01 校验，当前基线 v8.1.8）**：本文记录 v8.1.3→v8.1.5 三轮走查与修复的历史快照，已冻结；文中测试数量（30/38/40 项）、作为当前实现依据的覆盖范围以及部分“明确不改”的取舍结论均为各历史时点状态。当前实现与结论以源码、`docs/09-pitfalls.md`、`CHANGELOG.md`、`docs/10-testing.md` 为准。
+>
+> **后续勘误（v8.1.6–v8.1.8）**：
+> - 第 2 轮“P-01 catch 只要 `.bak` 存在就回滚”的规则已被 v8.1.5 P-20 收紧为仅 `$swapped = $true` 时回滚，最终口径见 `docs/09-pitfalls.md` P-01/P-20。
+> - P-22（`SnapshotWorker` 的 `done`/`expired` 集合）在本报告第 3 轮记为 rejected（当时不改），v8.1.8 已改为有界裁剪（`prune_ids`，上限 1024 / 保留最新 512）并补单测，见 P-22 与 `src/core/snapshot.rs`。
+> - v8.1.8 发布时全量测试为 47 项（43 lib + 3 core_engine + 1 picker）；后续 main 新增 P-26 替换临时锁重试单测后为 48 项（44 lib + 3 core_engine + 1 picker），该重试未包含在 v8.1.8 发布包内。边界收口、拾取坐标显式化、InstanceScope、内存优化（P-25）与验证门禁见 `CHANGELOG.md` v8.1.8，未发布增量见其「未发布（main）」节。
+> - 第 1–3 轮中的 `文件:行号` 引用为历史代码位置，已随重构变化，应以当前源码为准。
 
 > 基线：v8.1.3（提交 `8d7348b`），纯 Rust Win32 + D2D/DWrite 版「暗幕」。
 > 方法：`scenario-walkthrough` v3；素材 S-01～S-18（见 `scenarios.md`），能力 C-01～C-28（见 `capabilities.md`）。

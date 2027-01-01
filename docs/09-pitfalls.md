@@ -1,15 +1,15 @@
 # 09 坑库（Pitfalls）
 
 > 维护规则：每个条目编号递增（P-xx），记录现象 / 原因 / 解决 / 预防 / 相关；状态流转 `open → fixed → verified`（误报假设记 `rejected` 并写证据，防止后续重复立案）。
-> 本轮来源：`scenario-walkthrough` v3 场景走查（v8.1.3 基线）与根因复审（v8.1.4）。
+> 本轮来源：`scenario-walkthrough` v3 场景走查（v8.1.3 基线）与根因复审（v8.1.4）；后续 v8.1.5–v8.1.8 及 main 未发布增量的修复/复审条目续录为 P-17～P-26。
 
 ## P-01 更新脚本替换中途失败留下残缺 exe 且不回滚
 - **状态**：verified（v8.1.4）
 - **现象**：在线更新替换 exe 时若中途失败并在 `$target` 留下残缺文件，`catch` 分支不恢复备份，磁盘留下损坏的 `WindowTinter.exe` 且不重启。
 - **原因**：脚本先用 `Copy-Item $src $target` 直接覆盖正式文件再校验哈希；回滚条件写成 `if ((Test-Path $backup) -and -not (Test-Path $target))`——只要目标文件存在（哪怕是残缺文件）就跳过回滚。
-- **解决**：改为先复制到同目录临时文件 `WindowTinter.new.tmp` 并校验 size + SHA256；通过后使用 `[System.IO.File]::Replace($tmpTarget, $target, $backup)`（底层 Win32 `ReplaceFileW`）单次原子替换并生成备份；`catch` 中只要 `$backup` 存在就**无条件覆盖 `$target`** 并重启。
-- **证据与预防**：微软 `ReplaceFileW` 文档（`ERROR_UNABLE_TO_MOVE_REPLACEMENT_2` 1177 表示替换文件已让位到备份但替换未完成）；同目录临时文件保证与目标同卷（本机安装目录在 D: 盘而 `%TEMP%` 在 C: 盘，跨卷调用 ReplaceFile 必失败）。预防：禁止「先覆盖正式文件、后校验」和「目标存在即不回滚」写法。
-- **相关**：S-15、SM-2；测试 `update::tests::apply_script_fault_injection_real_host`（真实脚本宿主跑 A 哈希不符 / B 替换后目标损坏注入 / C 正常替换三组用例）。
+- **解决**：改为先复制到同目录临时文件 `WindowTinter.new.tmp` 并校验 size + SHA256；通过后使用 `[System.IO.File]::Replace($tmpTarget, $target, $backup)`（底层 Win32 `ReplaceFileW`）单次原子替换并生成备份；`catch` 仅在本次替换已发生（`$swapped = $true`，v8.1.5 起按 P-20 收紧）且 `.bak` 存在时才无条件覆盖 `$target` 并重启——预校验失败或旧进程存活时不得用陈旧 `.bak` 覆盖健康程序。
+- **证据与预防**：微软 `ReplaceFileW` 文档（`ERROR_UNABLE_TO_MOVE_REPLACEMENT_2` 1177 表示替换文件已让位到备份但替换未完成）；同目录临时文件保证与目标同卷（本机安装目录在 D: 盘而 `%TEMP%` 在 C: 盘，跨卷调用 ReplaceFile 必失败）。预防：禁止「先覆盖正式文件、后校验」和「目标存在即不回滚」写法，也禁止在替换尚未发生时回滚。
+- **相关**：S-15、SM-2；P-20、P-26。测试 `update::tests::apply_script_fault_injection_real_host`（真实脚本宿主跑 A 哈希不符 / B 替换后目标损坏注入 / C 正常替换 / D 陈旧 `.bak` 预校验失败 / E 旧进程存活 五组用例）；main 起另有 `apply_script_retries_transient_target_lock` 覆盖瞬时文件锁重试（P-26）。
 
 ## P-02 配置写盘与开机自启注册表失败被静默吞掉
 - **状态**：verified（v8.1.4）
@@ -111,7 +111,7 @@
   - 本机 `D:\Tool\WindowTinter\update\` 实测残留 12 月旧版 `WindowTinter.exe.bak`（870,853 字节）及旧 `staging`。
   - 从 SoftwareManager PYZ 提取的 `BUILTIN_EXCLUDES` 常量为 `logs/**`、`cache/**`、`**/.git/**`、`**/*.log`、`**/*.tmp`、`**/*.lock`、`**/*.bak`、`**/~$*`——**不含 `update/**`**；其绑定目录原地更新采用「暂存新目录 → 旧目录改名备份 → 暂存目录落回原位」并迁移 preserve/额外文件（`app_manager.engine` `_install_bound_in_place` 字节码字符串证据）。
 - **解决（奥卡姆收敛）**：
-  - 脚本 `apply.ps1`、日志 `update.log` 与下载/解压 staging 全部移到 `%TEMP%\WindowTinter.Update\`（固定文件名覆盖，安装目录零脚本/安装包残留）；
+  - 脚本 `apply.ps1`、日志 `update.log` 与下载/解压 staging 全部移到 `%TEMP%\WindowTinter.Update\`（固定文件名覆盖，安装目录零脚本/安装包残留；`D:\Tool\WindowTinter\update\` 现存文件为旧版历史残留，当前代码不再读写）；v8.1.8 起生产实例路径不变，非生产实例由 `InstanceScope` 派生 `%TEMP%\WindowTinter.Update.<清洗后实例名>`（非 ASCII 字母数字字符替换为 `_`，如实例名 `WindowTinter.UiDemo` → 目录 `WindowTinter.Update.WindowTinter_UiDemo`、互斥体 `Local\WindowTinter.Update.WindowTinter_UiDemo.UpdateApply`）并隔离脚本互斥体，避免与正式实例争用同一更新资源；
   - 替换临时文件固定为安装目录下 `WindowTinter.new.tmp`（同卷满足 `ReplaceFile` 约束，`.tmp` 后缀被 SoftwareManager 内置排除，脚本 `finally` 强制清理）；
   - 备份固定为 `WindowTinter.exe.bak`（`.bak` 命中内置排除，固定一份覆盖不累积）。
 - **相关**：S-15、S-11；P-01。
@@ -169,16 +169,17 @@
 - **同类顺带收敛**：`catch` 中重启逻辑在旧进程仍存活时不应重复拉起（依赖单实例兜底也不如不发起）。
 - **解决**：引入单一状态 `$swapped = $false`，仅在 `File.Replace` / `Move-Item` 真正成功后置 `$true`；`catch` 仅当 `$swapped -and (Test-Path $backup)` 才回滚；仅当旧 PID 已不存活时才在 catch 重启 `$target`。
 - **测试**：`apply_script_fault_injection_real_host` 扩至 5 组真实系统宿主执行：新增 `D_stale_bak_pre_swap_fail`（预置陈旧 `.bak` + 错误 sha → `$target` 仍为原健康字节且 `.bak` 原封不动）与 `E_old_pid_alive`（旧 PID 存活触发替换前中止 → `$target` 不变、不生成 `.bak`）。全部通过。
-- **相关**：S-15、S-11 在线更新；P-01、P-15。
+- **相关**：S-15、S-11 在线更新；P-01、P-15、P-26。
 
 ## P-21 Win10 无 DWM 圆角时回退 `SetWindowRgn` 固定不变导致缩放/DPI 切换裁边
 - **状态**：verified（v8.1.5）
 - 仅在 `apply_panel_corners`（即 `DWMWA_WINDOW_CORNER_PREFERENCE`）不可用的系统（如 Win10）触发。旧代码只在启动创建固定区域一次，窗口拖拽缩放或跨 DPI `WM_DPICHANGED` 改尺寸后，HRGN 区域仍是旧宽高，窗口右侧/下侧圆角外被裁掉；且原传 16 未按 DPI 缩放。
 - **解决**：新增 `region_round_fallback` 标记，在 `WM_SIZE`（非最小化）统一按当前窗口尺寸与 DPI 重算圆角区域（16 DIP 椭圆直径对应约 8 DIP 半径），同步重绘。Win10 路径已通过编译与逻辑验证（本机 Win11 24H2 `apply_panel_corners` 返回 true 不走此分支）。
 
-## P-22 候选：`SnapshotWorker` 的 done/expired 集合理论无界增长
-- **状态**：rejected（奥卡姆拒改，非用户可见问题）
-- **说明**：`done` 用于 watchdog 与 worker 结果去重，按每天数百次截屏估算长期驻留增长也在百 KB 量级；为防止理论洁癖修改并发去重集合而引入重入/漏判风险不划算。遵循「最小必要修改」原则，本轮明确不改，记录权衡理由。
+## P-22 `SnapshotWorker` 的 done/expired 集合无界增长（当时拒改，v8.1.8 已做有界裁剪）
+- **状态**：verified（v8.1.8）
+- **历史结论（v8.1.4 / v8.1.5 当时按奥卡姆拒改）**：`done` 用于 watchdog 与 worker 结果去重，按每天数百次截屏估算长期驻留增长也在百 KB 量级；当时为防止给并发去重集合引入重入/漏判风险，明确不改。
+- **最终解决（v8.1.8 方案 D，提交 `7fc85fd`）**：统一回调边界时顺带将 `done`/`expired` 改为有界集合——`prune_ids` 在长度超过 `ID_SET_LIMIT = 1024` 时按 id 排序取第 `len - ID_SET_KEEP` 名为水位线 `cutoff`，仅保留严格大于 `cutoff` 的 id（`ID_SET_KEEP = 512`）；worker 每完成一个任务后与 watchdog 每周期都执行裁剪。其余集合按各自生命周期收敛：`current` 在任务完成/超时清空，`pending` 按 hwnd 入队/完成移除，`cooldown_until` 在任务完成或冷却到期请求时移除条目，并在 watchdog 周期检测到 `len() > 32` 时清理已到期项。单测 `id_sets_are_bounded_and_keep_recent_ids` 覆盖。既有并发去重语义（`done.insert` 判重、watchdog 超时 `expired` 标记）保持不变。（注：本条由提交 `7fc85fd` 引入，不是方案 F 批次 1；方案 F 批次 1 在 `cfc8609` 为 snapshot 增加的是 `lock_recover`。）
 
 ## P-23 刷新按钮图标粗糙折线拼接且「刷新」名不副实（默认宽度调为 376px）
 - **状态**：verified（v8.1.6）
@@ -196,7 +197,7 @@
 - **状态**：verified（v8.1.7）
 - **现象与证据**：`effect_engine_end_to_end` 在 `ShowWindow(h1, SW_MINIMIZE)` 后固定 `pump_for(200ms)` 断言 `!IsWindowVisible(plate_hwnd)`，并行全量测试约一半概率失败，单线程或连续重跑又能通过。根因有两层：1) `win32/events.rs` 安装 WinEvent 钩子用 `WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS`，而测试目标 `h1` 由测试进程内的 host 线程创建（同进程），最小化/位置 WinEvent 全被系统过滤，永远走不到 `EVT_MINIMIZE_START` 的即时隐藏；2) 兜底路径是 500ms `Ticker` 投递 `WM_APP_TICK` → `tick_now`（`engine.rs` 中对账 `applied.effect_on != expected_on`），而测试只泵 200ms（<500ms），是否隐藏取决于 200ms 是否恰好覆盖一次 tick 相位。还原后断言原先等 700ms（>500ms）所以从不失败，反证了这一机制。
 - **结论与原则**：这不是生产引擎缺陷——外部进程目标的 WinEvent 正常送达（最小化即时 `hide_plate` + 16ms `TIMER_WIN_EVENT_FLUSH` 对账），500ms Ticker 只是兜底对账。不要为了迁就测试去改生产钩子的进程过滤策略（否则自家窗口会被高频位置事件灌入）。
-- **解决**：测试改为带 1500ms 截止时间的条件轮询（最小化隐藏/还原 alpha=127 满足条件即提前结束），既消除相位随机性又保留真实行为断言。修复后连续 4 轮全量并行 `cargo test --offline` 40/40 通过。
+- **解决**：测试改为带 1500ms 截止时间的条件轮询（最小化隐藏/还原 alpha=127 满足条件即提前结束），既消除相位随机性又保留真实行为断言。修复后连续 4 轮全量并行 `cargo test --offline` 40/40 通过（当时 40 项；v8.1.8 发布时全量为 47 项：43 lib + 3 core_engine + 1 picker；后续 main 新增 P-26 锁重试单测后为 48 项：44 lib + 3 core_engine + 1 picker）。
 
 ## P-25 黑底板每目标常驻全窗口尺寸 DIB 造成内存随目标面积放大；且 UpdateLayeredWindow 不拉伸小位图
 - **状态**：verified（v8.1.8）
@@ -205,3 +206,19 @@
 - **解决**：删除 `BlackPlate.cached_bmp/cached_w/cached_h`；`render_solid_black` 只在几何变化需要刷新内容时 `create_black_bitmap(w,h)`，`update_layered_black` 返回后立即 `DeleteObject`（ULW 已把像素拷贝进窗口合成表面）。实测改善：1×1600×900 private 21.89→16.77MB（WS 52.36→47.20MB）；4×1600×900 private 39.44→18.02MB、WS 85.61→64.62MB、峰值 WS 91.05→69.60MB；4×800×600 private 25.04→17.65MB。
 - **剩余成本**：DWM 每窗口合成表面（plate on vs off WS 仍约 +5.6MB/1600×900）、固定渲染 DIB 约 0.86MB、缩略图约 43KB/目标、抓图 `PrintWindow` 瞬时峰值与目标面积成正比（抓完即释放）。
 - **相关**：`src/core/black_plate.rs`、`src/win32/layered.rs`；内存实测脚本探针（真实窗口宿主 + 隔离配置）。
+
+## P-26 在线更新 ReplaceFile 遇外部进程瞬时共享锁失败，无头 CI 故障注入 B 组误触 `.bak` 断言
+- **状态**：verified（本机验收口径：main 全量 48 项 + 更新脚本 6 项并行测试全通过，L1 构建与隔离冒烟通过；远端托管 CI 不作为本地验收前置）
+- **现象与证据**：
+  - GitHub Actions run `53136651672`（job `Headless gate (windows-latest)`，`windows-latest` 托管 runner）在 `Unit tests (headless)` 步骤失败：`apply_script_fault_injection_real_host` panic 于 `src/update/mod.rs:663` 的 `.bak` 存在性断言，同批 43 项 lib 测试 42 过 1 败。
+  - 状态排除法定位是 B（`B_partial_target`）而非 A：A 组在替换前哈希校验即 `throw`，断言 `!bak_exists` 不可能失败；B 组失败时 `$target` 仍为原始字节、`.new.tmp` 已被 `finally` 清理（这两条前置断言均通过），但 `.bak` 不存在——说明脚本在 `$swapped = $true` 之前失败，根本没进入「替换后目标损坏回滚」分支。
+  - 本机 PowerShell 用 `[System.IO.File]::Open(..., FileShare.None)` 对目标持锁后调 `[System.IO.File]::Replace` 实测抛「另一个进程正在使用此文件」：`HResult = 0x80070020`（Win32 错误码 `hr -band 0xFFFF = 32`，`ERROR_SHARING_VIOLATION`），脚本状态恰为 `swapped=False, bakExists=False, targetContent=ORIG`，与 CI 现场完全吻合。推断托管 runner 上杀软/Windows Defender 实时扫描或索引器在替换瞬间短时持有 `$target`（或新建句柄同步扫描）导致 `ReplaceFileW` 返回共享冲突。
+- **根因（双因叠加）**：
+  1. 生产侧：`ReplaceFileW` 对目标文件共享锁冲突（Win32 32，或锁句柄未带删除共享导致的 5 `ERROR_ACCESS_DENIED`）零重试，外部进程百毫秒级瞬时扫描就会被当成致命替换失败。
+  2. 测试侧：故障注入测试只根据模式名推断 `.bak` 必然存在/不存在，未考虑「B 在替换前就失败」这一第三态；且断言不打印 `update.log`，CI 失败后无法直接看到脚本内捕获的异常文本；测试名 `..._always_rolls_back` 与 P-20 后「仅替换后回滚」语义不符，注释还写「3 种故障注入」（实际已扩为 A–E 5 组）。
+- **解决（最小侵入）**：
+  - `build_apply_script_body` 中原子替换块（`[System.IO.File]::Replace` 或目标不存在时的 `Move-Item`）包入 `for ($swapTry = 1; $swapTry -le 10; $swapTry++)` 有限重试循环：捕获异常后沿 `InnerException` 链走到最内层取 `HResult`，仅当低 16 位 Win32 错误码为 `32`（共享冲突）或 `5`（拒绝访问）且 `$swapTry -lt 10` 时 `Start-Sleep -Milliseconds 200` 重试；其余错误码或第 10 次仍失败立即 `throw` 交给原外层 `catch`。
+  - 重试全部失败且 `$swapped` 仍为 `$false` 时，外层 `catch` 严格遵循 P-20（不拿 `.bak` 覆盖健康 `$target`、不重启新副本），语义不回退。`$swapped = $true` 只在替换成功后执行，位于循环之外。
+  - 单测改名 `apply_script_verifies_before_swap_and_rolls_back_after_swap` 并新增静态断言 `$swapTry -ge 10` 与 `$code -ne 32 -and $code -ne 5`；故障注入测试注释改为准确的 A–E 说明，全部失败断言输出 `update.log` 文本，A/B 的 `.bak` 断言收敛为 `assert_eq!(bak_exists, mode == "B_partial_target", ...)`；新增 `apply_script_retries_transient_target_lock`（Rust `OpenOptionsExt::share_mode(0)` 独占锁目标 exe 1 秒由线程释放，验证脚本重试后替换成功、`.bak` 等于原字节、无 `.new.tmp` 残留）。
+- **测试互斥体隔离教训**：更新脚本开头 `$mutex.WaitOne(0)` 抢不到互斥体直接 `exit 0`。新增测试若与 `apply_script_fault_injection_real_host` 并行共用默认 `Local\WindowTinter.UpdateApply` 互斥体，会直接退出码 0 而不做任何替换（造成假通过或假失败）。因此新测试显式使用独立互斥体 `Local\WindowTinter.UpdateApply.LockRetryTest`；**后续任何新增并行执行 `apply.ps1` 的测试都必须使用独立更新互斥体名**。
+- **相关**：P-01、P-15、P-20；S-15、SM-2；`docs/10-testing.md`。

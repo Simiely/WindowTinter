@@ -1,4 +1,18 @@
-# WindowTinter（暗幕 v8.1.3）能力清单（步骤 1）
+# WindowTinter（暗幕 v8.1.3）能力清单（步骤 1，历史归档）
+
+> **归档状态（2027-01-01 校验，当前基线 v8.1.8）**：本文是第 1 轮走查（v8.1.3 基线）的能力盘点快照，已冻结；表中行号、默认值和实现路径均为当时状态，**不代表当前版本**。当前实现以源码、`AGENTS.md`、`docs/09-pitfalls.md`、`docs/10-testing.md`、`CHANGELOG.md` 为准。
+>
+> **已确认漂移（截至 v8.1.8）**：
+> - **C-01/C-24**：默认面板尺寸自 v8.1.7 起为 **360×600 DIP**（最小 360×500；已保存尺寸优先）；`position_from_settings` 的 `has_pos` 现要求 `window_width > 0 && window_height > 0`。
+> - **C-03**：实例命名统一走 `InstanceScope`；生产仍为 `WindowTinter.Wpf`，`WindowTinter.exe` 可用非空环境变量 `WINDOWTINTER_INSTANCE` 切换隔离实例作用域（验收/调试用）。
+> - **C-04**：自 v8.1.5（P-17）起 `Alt+F4`/`WM_SYSCOMMAND(SC_CLOSE)` 走 `request_close()`（尊重最小化到托盘偏好）；外部 `WM_CLOSE`、`WM_ENDSESSION` 走 `quit_now()` 完整还原并退出；`WM_QUERYENDSESSION` 立即返回 TRUE。
+> - **C-06/C-07**：自 v8.1.8（方案 E）起拾取事件坐标由 `lParam` 按有符号 16 位显式传递（`PickEvent`，`on_left_click_at`/`on_mouse_move_at`/`window_at_point`），不再事后读全局光标；自家窗口仍按 PID 排除（`is_own_process_window`），并过滤 `is_internal_class`/Shell 类/DWM cloaked。
+> - **C-05**：托盘左键单击（`WM_LBUTTONUP`）或双击（`WM_LBUTTONDBLCLK`）均调用 `toggle_window()` 切换主窗口显示/隐藏，不要只理解为「双击恢复」；完整还原退出走右键菜单「退出暗幕」。
+> - **C-22/C-26**：自 v8.1.4（P-15）起更新脚本 `apply.ps1`、`update.log` 与 staging 移至 `%TEMP%\WindowTinter.Update\`（非生产实例由 `InstanceScope` 派生 `%TEMP%\WindowTinter.Update.<清洗后实例名>`，非 ASCII 字母数字字符替换为 `_`），不再使用 `<exe_dir>/update/`；替换使用同目录 `WindowTinter.new.tmp` 校验后 `[System.IO.File]::Replace` + `.bak`（P-01/P-20），更新互斥体生产为 `Local\WindowTinter.UpdateApply`（由 `InstanceScope` 生成）。
+> - **C-25/C-26**：`start_update_check` 已有 `checking_update` 守卫（P-12），`SnapshotWorker` 手动刷新走 `request_fresh` 绕过冷却并在抓图中登记补抓（P-23）。
+> - **C-27**：渲染初始化与绘制入口自 v8.1.8 起失败时记录日志并降级停用，不再 `unwrap` panic；黑底板不再常驻全尺寸位图（P-25）。
+> - **main 未发布增量（不含在 v8.1.8 发布包内）**：替换脚本对 Win32 32/5 临时文件锁做 10×200ms 有限重试（P-26），并新增 `apply_script_retries_transient_target_lock` 单测（main 全量 48 项）；详见 `CHANGELOG.md`「未发布（main）」节。
+> - 能力清单之后的新增能力/变更未回填本表，见 `CHANGELOG.md`（v8.1.4–v8.1.8 及未发布节）与 `docs/09-pitfalls.md`（P-01～P-26）。
 
 > 盘点依据：直接 grep/Read `src/native_ui/state.rs`、`src/native_ui/view.rs`、`src/core/engine.rs`、`src/ui/picker.rs`、`src/ui/tray.rs`、`src/domain/settings.rs`、`src/domain/target_state.rs`、`src/update/mod.rs`。
 > 走查链路口径（桌面原生版映射）：`界面入口/热键/托盘/拾取器 → NativeApp::execute / handle_message → EffectEngine → TargetTracker / BlackPlate / EffectApplier / Settings / Updater → Win32 API（DWM/分层窗/SetWindowPos/注册表/文件系统/网络）`。
