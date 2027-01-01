@@ -1,0 +1,1400 @@
+//! 原生 UI 逻辑与窗口生命周期（驱动 `EffectEngine`，不含绘制代码）。
+use std::cell::Cell;
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+use windows::core::PCWSTR;
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HGLOBAL, HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Graphics::Gdi::{
+    GetMonitorInfoW, MonitorFromWindow, SetWindowRgn, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+};
+use windows::Win32::System::DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard};
+use windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
+use windows::Win32::System::Threading::{
+    CreateEventW, CreateMutexW, OpenEventW, SetEvent, WaitForSingleObject, EVENT_MODIFY_STATE, INFINITE,
+};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    ReleaseCapture, SetCapture, SetFocus, RegisterHotKey, UnregisterHotKey, GetAsyncKeyState,
+    MOD_ALT, MOD_NOREPEAT, VK_BACK, VK_DELETE, VK_D, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_RETURN, VK_RIGHT,
+};
+use windows::Win32::UI::Shell::ShellExecuteW;
+use windows::Win32::UI::WindowsAndMessaging::*;
+
+use crate::app::diag::log;
+use crate::core::engine::{EffectEngine, EngineEvent, EngineOptions, TargetCard};
+use crate::core::snapshot::SnapshotImage;
+use crate::domain::placement::clamp_window_bounds;
+use crate::ui::picker::{self, Picker};
+use crate::ui::tray::{
+    Tray, TRAY_ID_ENABLE, TRAY_ID_EXIT, TRAY_ID_PICK, TRAY_ID_TOGGLE, TRAY_ID_UPDATE,
+};
+use crate::native_ui::render::{RenderContext, ThumbTexture};
+use crate::update::{self, ReleaseInfo};
+use crate::win32::menu::TRAY_CALLBACK_MSG;
+use crate::win32::window::{self, Rect, WM_DPICHANGED, WM_GETMINMAXINFO};
+use crate::win32::{hwnd_from_val, hwnd_val, to_wide, NULL_HWND};
+
+pub const CLASS_NAME: &str = "WindowTinter.NativePanel";
+pub const WM_APP_NUI_EVENT: u32 = 0x8000 + 51;
+pub const WM_APP_NUI_SHOW: u32 = 0x8000 + 52;
+pub const WM_APP_NUI_UPDATE: u32 = 0x8000 + 53;
+
+const TIMER_PICKER: usize = 301;
+const TIMER_IDLE_POLL: usize = 302;
+const HOTKEY_GLOBAL: i32 = 1;
+
+pub const PANEL_W_DIP: i32 = 385;
+pub const DEF_H_DIP: i32 = 720;
+pub const MIN_W_DIP: i32 = 360;
+pub const MIN_H_DIP: i32 = 500;
+pub const HEADER_H_DIP: i32 = 54;
+
+const WM_IME_CHAR: u32 = 0x0286;
+const VK_LEFT_CODE: u32 = 0x25;
+const VK_UP_CODE: u32 = 0x26;
+const VK_RIGHT_CODE: u32 = 0x27;
+const VK_DOWN_CODE: u32 = 0x28;
+const VK_DELETE_CODE: u32 = 0x2E;
+const VK_HOME_CODE: u32 = 0x24;
+const VK_END_CODE: u32 = 0x23;
+
+pub enum UpdateMsg {
+    Checked(Result<ReleaseInfo, String>),
+    Progress(String),
+    Staged(Result<PathBuf, String>),
+}
+
+static MAIN_HWND: AtomicIsize = AtomicIsize::new(0);
+static UI_DIRTY: AtomicBool = AtomicBool::new(true);
+
+fn thumb_queue() -> &'static Mutex<Vec<(isize, SnapshotImage)>> {
+    static Q: OnceLock<Mutex<Vec<(isize, SnapshotImage)>>> = OnceLock::new();
+    Q.get_or_init(|| Mutex::new(Vec::new()))
+}
+fn notice_queue() -> &'static Mutex<Vec<String>> {
+    static Q: OnceLock<Mutex<Vec<String>>> = OnceLock::new();
+    Q.get_or_init(|| Mutex::new(Vec::new()))
+}
+fn update_queue() -> &'static Mutex<Vec<UpdateMsg>> {
+    static Q: OnceLock<Mutex<Vec<UpdateMsg>>> = OnceLock::new();
+    Q.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+thread_local! {
+    static APP_PTR: Cell<*mut NativeApp> = const { Cell::new(std::ptr::null_mut()) };
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum View {
+    Main,
+    Settings,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum EditField {
+    Search,
+    Alias(usize),
+}
+
+#[derive(Clone, Debug)]
+pub enum Action {
+    HidePanel,
+    ToggleSettings,
+    BackToMain,
+    ToggleGlobal,
+    Pick,
+    RefreshShots,
+    Filter(usize),
+    ToggleSearch,
+    SearchBox,
+    SelectCard(usize),
+    ToggleEnabled(usize),
+    ToggleCardBackdrop(usize),
+    RestoreCardBackdrop(usize),
+    RestoreGlobalCard(usize),
+    RemoveCard(usize),
+    RebindNow(usize),
+    AliasBox(usize),
+    ToggleGlobalBackdrop,
+    ToggleAutoStart,
+    ToggleMinTray,
+    OpenConfigDir,
+    CheckUpdate,
+    DownloadUpdate,
+    OpenGithub,
+    ResetDefaults,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum SliderKind {
+    TargetDim(usize),
+    TargetCorner(usize),
+    GlobalDim,
+    GlobalCorner,
+}
+
+#[derive(Clone, Debug)]
+pub enum HitKind {
+    Button(Action),
+    Slider(SliderKind),
+}
+
+#[derive(Clone, Debug)]
+pub struct Hit {
+    pub rect: Rect,
+    pub kind: HitKind,
+}
+
+pub struct NativeApp {
+    pub hwnd: HWND,
+    pub engine: Box<EffectEngine>,
+    pub render: RenderContext,
+    pub thumbs: HashMap<isize, ThumbTexture>,
+    pub tray: Option<Tray>,
+    pub view: View,
+    pub filter: usize,
+    pub search_text: String,
+    pub search_open: bool,
+    pub expanded: Option<usize>,
+    pub expand_dirty: bool,
+    pub selected: Option<usize>,
+    pub list_scroll: i32,
+    pub list_max_scroll: i32,
+    pub settings_scroll: i32,
+    pub settings_max_scroll: i32,
+    pub hover_pos: (i32, i32),
+    pub hits: Vec<Hit>,
+    pub active_slider: Option<(SliderKind, Rect)>,
+    pub edit_focus: Option<EditField>,
+    pub alias_buf: String,
+    pub cursor_char: usize,
+    pub caret_active: bool,
+    pub search_rect: Rect,
+    pub alias_rect: (usize, Rect),
+    pub show_event: HANDLE,
+    pub really_quit: bool,
+    pub balloon_shown: bool,
+    pub picker: Option<Picker>,
+    pub picker_owner_visible: bool,
+    pub notice: Option<(String, Instant)>,
+    pub release: Option<ReleaseInfo>,
+    pub downloading: bool,
+    pub update_progress: String,
+    /// 非 WS_THICKFRAME 窗口的手动边缘缩放：WM_NCLBUTTONDOWN 的 HT* 代码（0 表示未缩放）
+    pub resize_ht: u32,
+    /// (起点光标屏幕x, 起点光标屏幕y, 起点窗口left, top, width, height)
+    pub resize_origin: (i32, i32, i32, i32, i32, i32),
+}
+
+pub fn run_native(config_path: Option<PathBuf>, mutex_name: &str, start_hidden: bool) -> i32 {
+    window::set_per_monitor_v2();
+    crate::win32::theme::enable_dark_menus();
+
+    let m_name = to_wide(mutex_name);
+    let mutex_res = unsafe { CreateMutexW(None, true, PCWSTR(m_name.as_ptr())) };
+    let already = unsafe { windows::Win32::Foundation::GetLastError() } == windows::Win32::Foundation::WIN32_ERROR(183);
+    let mutex_handle = match mutex_res {
+        Ok(h) if already => {
+            if !start_hidden {
+                let ev_name = to_wide(&format!("{}.ShowWindow", mutex_name));
+                if let Ok(ev) = unsafe { OpenEventW(EVENT_MODIFY_STATE, false, PCWSTR(ev_name.as_ptr())) } {
+                    let _ = unsafe { SetEvent(ev) };
+                    let _ = unsafe { CloseHandle(ev) };
+                }
+            }
+            let _ = unsafe { CloseHandle(h) };
+            return 0;
+        }
+        Ok(h) => h,
+        Err(_) => HANDLE::default(),
+    };
+
+    let ev_name = to_wide(&format!("{}.ShowWindow", mutex_name));
+    let show_event = unsafe { CreateEventW(None, false, false, PCWSTR(ev_name.as_ptr())) }.ok();
+    if let Some(ev) = show_event {
+        let ev_val = ev.0 as isize;
+        std::thread::spawn(move || {
+            let ev_h = HANDLE(ev_val as *mut core::ffi::c_void);
+            while unsafe { WaitForSingleObject(ev_h, INFINITE) } == windows::Win32::Foundation::WAIT_OBJECT_0 {
+                let mh = MAIN_HWND.load(Ordering::Relaxed);
+                if mh == 0 {
+                    break;
+                }
+                let _ = unsafe { PostMessageW(hwnd_from_val(mh), WM_APP_NUI_SHOW, WPARAM(0), LPARAM(0)) };
+            }
+        });
+    }
+
+    let h_instance = window::get_module_handle();
+    window::register_class(CLASS_NAME, wnd_proc, h_instance);
+    let hwnd = window::create_window(
+        WINDOW_EX_STYLE(WS_EX_APPWINDOW.0),
+        CLASS_NAME,
+        "暗幕",
+        // 纯 WS_POPUP：不带 WS_THICKFRAME/WS_SYSMENU，避免系统自动附加 WS_EX_WINDOWEDGE 产生白边/立体边框
+        WINDOW_STYLE(WS_POPUP.0),
+        0,
+        0,
+        PANEL_W_DIP,
+        DEF_H_DIP,
+        h_instance,
+    );
+    if hwnd == NULL_HWND {
+        if !mutex_handle.0.is_null() {
+            let _ = unsafe { CloseHandle(mutex_handle) };
+        }
+        return 1;
+    }
+    unsafe {
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, WS_EX_APPWINDOW.0 as isize);
+        let _ = SetWindowPos(
+            hwnd, NULL_HWND, 0, 0, 0, 0,
+            SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+        );
+    }
+    // 任务栏与 Alt+Tab 图标（内嵌资源 ID 1，ui_demo 等无资源目标静默回退）
+    unsafe {
+        if let Ok(ico) = LoadIconW(h_instance, windows::core::PCWSTR(1usize as *const u16)) {
+            let _ = SendMessageW(hwnd, WM_SETICON, WPARAM(1), LPARAM(ico.0 as isize));
+            let _ = SendMessageW(hwnd, WM_SETICON, WPARAM(0), LPARAM(ico.0 as isize));
+        }
+    }
+    crate::win32::dwm::set_dark_titlebar(hwnd, true);
+    if !crate::win32::dwm::apply_panel_corners(hwnd) {
+        // Win10 回退：区域圆角（不影响内部 ClearType 文字）
+        unsafe {
+            if let Some(r) = window::get_window_rect(hwnd) {
+                let rgn = crate::win32::layered::create_round_rect_rgn(r.width(), r.height(), 16);
+                if !rgn.0.is_null() {
+                    let _ = SetWindowRgn(hwnd, rgn, false);
+                }
+            }
+        }
+    }
+    MAIN_HWND.store(hwnd_val(hwnd), Ordering::Relaxed);
+
+    let silent = start_hidden;
+    let engine = EffectEngine::create(make_engine_opts(config_path, silent));
+    engine.save_settings();
+    position_from_settings(hwnd, &engine.settings);
+
+    let dpi = window::get_dpi_for_window(hwnd).max(96);
+    let render = RenderContext::new(dpi);
+    let mut app = Box::new(NativeApp {
+        hwnd,
+        engine,
+        render,
+        thumbs: HashMap::new(),
+        tray: Tray::new(hwnd, "暗幕 WindowTinter"),
+        view: View::Main,
+        filter: 0,
+        search_text: String::new(),
+        search_open: false,
+        expanded: None,
+        expand_dirty: false,
+        selected: None,
+        list_scroll: 0,
+        list_max_scroll: 0,
+        settings_scroll: 0,
+        settings_max_scroll: 0,
+        hover_pos: (-1, -1),
+        hits: Vec::new(),
+        active_slider: None,
+        edit_focus: None,
+        alias_buf: String::new(),
+        cursor_char: 0,
+        caret_active: false,
+        search_rect: Rect::default(),
+        alias_rect: (usize::MAX, Rect::default()),
+        show_event: show_event.unwrap_or_default(),
+        really_quit: false,
+        balloon_shown: false,
+        picker: None,
+        picker_owner_visible: false,
+        notice: None,
+        release: None,
+        downloading: false,
+        update_progress: String::new(),
+        resize_ht: 0,
+        resize_origin: (0, 0, 0, 0, 0, 0),
+    });
+    APP_PTR.with(|c| c.set(&mut *app as *mut NativeApp));
+    unsafe {
+        let _ = RegisterHotKey(hwnd, HOTKEY_GLOBAL, MOD_ALT | MOD_NOREPEAT, VK_D.0 as u32);
+    }
+    window::set_timer(hwnd, TIMER_IDLE_POLL, 500);
+
+    if !start_hidden {
+        window::show_window(hwnd, SW_SHOW);
+        crate::win32::menu::set_foreground_window(hwnd);
+        app.engine.request_snapshots();
+    }
+    window::invalidate_rect(hwnd);
+
+    let mut msg = MSG::default();
+    loop {
+        let r = unsafe { GetMessageW(&mut msg, NULL_HWND, 0, 0) };
+        if r.0 <= 0 {
+            break;
+        }
+        unsafe {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+
+    app.cleanup();
+    APP_PTR.with(|c| c.set(std::ptr::null_mut()));
+    MAIN_HWND.store(0, Ordering::Relaxed);
+    if !mutex_handle.0.is_null() {
+        let _ = unsafe { CloseHandle(mutex_handle) };
+    }
+    0
+}
+
+fn make_engine_opts(config_path: Option<PathBuf>, silent: bool) -> EngineOptions {
+    EngineOptions {
+        config_path,
+        silent_startup: silent,
+        install_win_event: true,
+        start_timers: true,
+        listener: Some(Box::new(|ev| {
+            UI_DIRTY.store(true, Ordering::Relaxed);
+            match ev {
+                EngineEvent::Thumbnail { hwnd, image } => {
+                    if let Ok(mut q) = thumb_queue().lock() {
+                        q.push((hwnd, image));
+                    }
+                }
+                EngineEvent::ElevationWarning { title, .. } => {
+                    if let Ok(mut q) = notice_queue().lock() {
+                        q.push(format!("「{}」以管理员运行，请以管理员身份运行暗幕", title));
+                    }
+                }
+                EngineEvent::Status(s) => {
+                    if let Ok(mut q) = notice_queue().lock() {
+                        q.push(s);
+                    }
+                }
+                EngineEvent::TargetsChanged => {}
+            }
+            let mh = MAIN_HWND.load(Ordering::Relaxed);
+            if mh != 0 {
+                let _ = unsafe { PostMessageW(hwnd_from_val(mh), WM_APP_NUI_EVENT, WPARAM(0), LPARAM(0)) };
+            }
+        })),
+    }
+}
+
+fn position_from_settings(hwnd: HWND, s: &crate::domain::settings::Settings) {
+    let dpi = window::get_dpi_for_window(hwnd).max(96);
+    let scale = dpi as f64 / 96.0;
+    let wa = window::work_area_dip(hwnd);
+    let vs = window::virtual_screen_dip(hwnd);
+    // 多显示器下副屏（尤其是主屏左侧的副屏）X 坐标为负数（如 -2560），不能用 left >= 0 判断有无保存位置
+    let has_pos = s.window_width > 0.0 && s.window_height > 0.0;
+    let init_w = if has_pos && s.window_width > 0.0 { s.window_width } else { PANEL_W_DIP as f64 };
+    let init_h = if has_pos && s.window_height > 0.0 { s.window_height } else { DEF_H_DIP as f64 };
+    let b = clamp_window_bounds(
+        init_w, init_h, MIN_W_DIP as f64, MIN_H_DIP as f64, has_pos,
+        s.window_left, s.window_top,
+        wa.left as f64, wa.top as f64, wa.width() as f64, wa.height() as f64,
+        vs.left as f64, vs.top as f64, vs.width() as f64, vs.height() as f64,
+    );
+    let _ = window::set_window_pos(
+        hwnd, NULL_HWND,
+        (b.left * scale).round() as i32,
+        (b.top * scale).round() as i32,
+        (b.width * scale).round() as i32,
+        (b.height * scale).round() as i32,
+        SWP_NOZORDER | SWP_NOACTIVATE,
+    );
+}
+
+impl NativeApp {
+    pub fn cleanup(&mut self) {
+        if self.really_quit {
+            return;
+        }
+        self.really_quit = true;
+        self.save_window_state();
+        self.engine.shutdown();
+        window::kill_timer(self.hwnd, TIMER_IDLE_POLL);
+        window::kill_timer(self.hwnd, TIMER_PICKER);
+        unsafe {
+            let _ = UnregisterHotKey(self.hwnd, HOTKEY_GLOBAL);
+        }
+        self.destroy_caret();
+        self.picker.take();
+        self.thumbs.clear();
+        self.tray.take();
+        if !self.show_event.0.is_null() {
+            let _ = unsafe { CloseHandle(self.show_event) };
+            self.show_event = HANDLE::default();
+        }
+        log("native_ui: exit and all targets restored");
+    }
+
+    pub fn is_open(&self) -> bool {
+        window::is_window_visible(self.hwnd) && !window::is_iconic(self.hwnd)
+    }
+
+    pub fn show_main(&mut self) {
+        window::show_window(self.hwnd, SW_SHOW);
+        if window::is_iconic(self.hwnd) {
+            window::show_window(self.hwnd, SW_RESTORE);
+        }
+        crate::win32::menu::set_foreground_window(self.hwnd);
+        self.engine.request_snapshots();
+        window::invalidate_rect(self.hwnd);
+    }
+
+    pub fn toggle_window(&mut self) {
+        if self.is_open() {
+            self.hide_panel();
+        } else {
+            self.show_main();
+        }
+    }
+
+    pub fn hide_panel(&mut self) {
+        self.commit_edit();
+        self.save_window_state();
+        self.engine.save_settings();
+        window::show_window(self.hwnd, SW_HIDE);
+        if self.engine.settings.minimize_to_tray && !self.balloon_shown {
+            self.balloon_shown = true;
+            if let Some(tray) = self.tray.as_mut() {
+                tray.show_balloon("暗幕仍在运行", "压暗效果继续生效；点击右下角托盘图标重新打开面板。");
+            }
+        }
+    }
+
+    pub fn request_close(&mut self) {
+        if self.engine.settings.minimize_to_tray {
+            self.hide_panel();
+        } else {
+            self.quit_now();
+        }
+    }
+
+    pub fn quit_now(&mut self) {
+        self.cleanup();
+        window::destroy_window(self.hwnd);
+        unsafe { PostQuitMessage(0) };
+    }
+
+    pub fn save_window_state(&mut self) {
+        if self.hwnd == NULL_HWND || !crate::win32::is_window(self.hwnd) {
+            return;
+        }
+        if let Some(r) = window::get_window_rect(self.hwnd) {
+            let scale = window::get_dpi_for_window(self.hwnd).max(96) as f64 / 96.0;
+            self.engine.settings.window_left = (r.left as f64 / scale).round();
+            self.engine.settings.window_top = (r.top as f64 / scale).round();
+            self.engine.settings.window_width = (r.width() as f64 / scale).round();
+            self.engine.settings.window_height = (r.height() as f64 / scale).round();
+            self.engine.settings.window_maximized = false;
+        }
+    }
+
+    pub fn set_notice(&mut self, msg: String) {
+        self.notice = Some((msg, Instant::now()));
+    }
+
+    pub fn drain_queues(&mut self) {
+        let thumbs: Vec<_> = thumb_queue().lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default();
+        for (key, img) in thumbs {
+            if let Some(tex) = self.render.create_thumb_texture(img.width, img.height, &img.bgra) {
+                self.thumbs.insert(key, tex);
+            }
+        }
+        let notices: Vec<String> = notice_queue().lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default();
+        for n in notices {
+            self.set_notice(n);
+        }
+        UI_DIRTY.store(false, Ordering::Relaxed);
+    }
+
+    pub fn sync_tray_tip(&mut self) {
+        let s = self.engine.summary();
+        if let Some(tray) = self.tray.as_mut() {
+            tray.set_tip(&format!("暗幕 · {}/{} 生效", s.active_cards, s.configured));
+        }
+    }
+
+    pub fn show_tray_menu(&mut self) {
+        if let Some((x, y)) = window::get_cursor_pos() {
+            let open = self.is_open();
+            let enabled = self.engine.settings.enabled;
+            let cmd = self.tray.as_ref().map(|tr| tr.show_menu(self.hwnd, x, y, open, enabled)).unwrap_or(0);
+            match cmd {
+                TRAY_ID_TOGGLE => self.toggle_window(),
+                TRAY_ID_PICK => {
+                    self.show_main();
+                    self.start_picker();
+                }
+                TRAY_ID_UPDATE => {
+                    self.show_main();
+                    self.view = View::Settings;
+                    self.start_update_check();
+                }
+                TRAY_ID_ENABLE => {
+                    let next = !self.engine.settings.enabled;
+                    self.engine.set_global_enabled(next);
+                    self.sync_tray_tip();
+                }
+                TRAY_ID_EXIT => self.quit_now(),
+                _ => {}
+            }
+        }
+    }
+
+    // ── 文本编辑与光标 ──
+
+    fn create_caret(&mut self) {
+        self.destroy_caret();
+        let h = self.render.px(16).max(12);
+        unsafe {
+            if CreateCaret(self.hwnd, windows::Win32::Graphics::Gdi::HBITMAP::default(), 1, h).is_ok() {
+                let _ = ShowCaret(self.hwnd);
+                self.caret_active = true;
+            }
+        }
+        self.update_caret_pos();
+    }
+
+    pub fn destroy_caret(&mut self) {
+        if self.caret_active {
+            unsafe {
+                let _ = HideCaret(self.hwnd);
+                let _ = DestroyCaret();
+            }
+            self.caret_active = false;
+        }
+    }
+
+    fn focus_field(&mut self, field: EditField) {
+        if self.edit_focus != Some(field) {
+            self.commit_edit();
+        }
+        match field {
+            EditField::Search => {
+                self.search_open = true;
+            }
+            EditField::Alias(i) => {
+                if self.expanded != Some(i) {
+                    self.expanded = Some(i);
+                    self.expand_dirty = true;
+                }
+                self.alias_buf = self.engine.targets().into_iter().find(|c| c.index == i).map(|c| c.alias).unwrap_or_default();
+                self.cursor_char = self.alias_buf.chars().count();
+            }
+        }
+        self.edit_focus = Some(field);
+        unsafe { let _ = SetFocus(self.hwnd); };
+        self.create_caret();
+    }
+
+    pub fn commit_edit(&mut self) {
+        match self.edit_focus.take() {
+            Some(EditField::Alias(i)) => {
+                let trimmed = self.alias_buf.trim().to_string();
+                self.engine.set_alias(i, &trimmed);
+            }
+            _ => {}
+        }
+        self.destroy_caret();
+        window::invalidate_rect(self.hwnd);
+    }
+
+    pub fn cancel_edit(&mut self) {
+        self.edit_focus = None;
+        self.destroy_caret();
+        window::invalidate_rect(self.hwnd);
+    }
+
+    fn byte_index_at_char(s: &str, char_idx: usize) -> usize {
+        s.char_indices().nth(char_idx).map(|(i, _)| i).unwrap_or(s.len())
+    }
+
+    fn active_buffer(&self) -> Option<&str> {
+        match self.edit_focus {
+            Some(EditField::Search) => Some(&self.search_text),
+            Some(EditField::Alias(_)) => Some(&self.alias_buf),
+            None => None,
+        }
+    }
+
+    fn active_buf_mut(&mut self) -> Option<&mut String> {
+        match self.edit_focus {
+            Some(EditField::Search) => Some(&mut self.search_text),
+            Some(EditField::Alias(_)) => Some(&mut self.alias_buf),
+            None => None,
+        }
+    }
+
+    pub fn insert_text(&mut self, text: &str) {
+        if self.edit_focus.is_none() {
+            return;
+        }
+        let filtered: String = text.chars().filter(|c| !c.is_control()).take(60).collect();
+        if filtered.is_empty() {
+            return;
+        }
+        let cur = self.cursor_char;
+        let added = filtered.chars().count();
+        if let Some(buf) = self.active_buf_mut() {
+            let bi = Self::byte_index_at_char(buf, cur);
+            buf.insert_str(bi, &filtered);
+        }
+        self.cursor_char += added;
+        self.edit_changed();
+    }
+
+    fn backspace(&mut self) {
+        if self.cursor_char == 0 {
+            return;
+        }
+        let cur = self.cursor_char;
+        if let Some(buf) = self.active_buf_mut() {
+            let b1 = Self::byte_index_at_char(buf, cur - 1);
+            let b2 = Self::byte_index_at_char(buf, cur);
+            buf.replace_range(b1..b2, "");
+        }
+        self.cursor_char -= 1;
+        self.edit_changed();
+    }
+
+    fn delete_forward(&mut self) {
+        let len_c = self.active_buffer().map(|b| b.chars().count()).unwrap_or(0);
+        if self.cursor_char >= len_c {
+            return;
+        }
+        let cur = self.cursor_char;
+        if let Some(buf) = self.active_buf_mut() {
+            let b1 = Self::byte_index_at_char(buf, cur);
+            let b2 = Self::byte_index_at_char(buf, cur + 1);
+            buf.replace_range(b1..b2, "");
+        }
+        self.edit_changed();
+    }
+
+    fn edit_changed(&mut self) {
+        if self.edit_focus == Some(EditField::Search) {
+            self.list_scroll = 0;
+        }
+        self.update_caret_pos();
+        window::invalidate_rect(self.hwnd);
+    }
+
+    pub fn update_caret_pos(&mut self) {
+        let Some(field) = self.edit_focus else { return };
+        let buf = self.active_buffer().unwrap_or("").to_string();
+        let sub: String = buf.chars().take(self.cursor_char).collect();
+        let pad = self.render.px(10);
+        let tw = self.render.measure(&sub, crate::native_ui::render::TextStyle::BODY);
+        let (r, left_text_start) = match field {
+            EditField::Search => (self.search_rect, self.search_rect.left + pad),
+            EditField::Alias(_) => (self.alias_rect.1, self.alias_rect.1.left + pad),
+        };
+        if r.width() <= 0 {
+            return;
+        }
+        let mut cx = left_text_start + tw;
+        let max_x = r.right - self.render.px(10);
+        let mut scroll_off = 0;
+        if cx > max_x {
+            scroll_off = cx - max_x;
+            cx = max_x;
+        }
+        let _ = scroll_off;
+        let cy = r.top + (r.height() - self.render.px(16)) / 2;
+        unsafe { let _ = SetCaretPos(cx, cy); }
+    }
+
+    fn paste_clipboard(&mut self) {
+        unsafe {
+            if OpenClipboard(self.hwnd).is_err() {
+                return;
+            }
+            const CF_UNICODE: u32 = 13;
+            if let Ok(h) = GetClipboardData(CF_UNICODE) {
+                let hg = HGLOBAL(h.0);
+                let ptr = GlobalLock(hg);
+                if !ptr.is_null() {
+                    let max_u16 = GlobalSize(hg) / 2;
+                    let slice = core::slice::from_raw_parts(ptr as *const u16, max_u16);
+                    let n = slice.iter().position(|&c| c == 0).unwrap_or(max_u16);
+                    let s = String::from_utf16_lossy(&slice[..n]);
+                    let _ = GlobalUnlock(hg);
+                    self.insert_text(&s);
+                }
+            }
+            let _ = CloseClipboard();
+        }
+    }
+
+    fn on_key_down(&mut self, wparam: WPARAM) {
+        let vk = wparam.0 as u32;
+        let ctrl = unsafe { (GetAsyncKeyState(0x11) as u16 & 0x8000) != 0 };
+        if self.edit_focus.is_some() {
+            match vk {
+                0x08 => self.backspace(),
+                VK_DELETE_CODE => self.delete_forward(),
+                x if x == VK_LEFT_CODE => {
+                    self.cursor_char = self.cursor_char.saturating_sub(1);
+                    self.edit_changed();
+                }
+                x if x == VK_RIGHT_CODE => {
+                    let len_c = self.active_buffer().map(|b| b.chars().count()).unwrap_or(0);
+                    self.cursor_char = (self.cursor_char + 1).min(len_c);
+                    self.edit_changed();
+                }
+                x if x == VK_HOME_CODE => { self.cursor_char = 0; self.edit_changed(); }
+                x if x == VK_END_CODE => {
+                    self.cursor_char = self.active_buffer().map(|b| b.chars().count()).unwrap_or(0);
+                    self.edit_changed();
+                }
+                x if x == VK_RETURN.0 as u32 => self.commit_edit(),
+                x if x == VK_ESCAPE.0 as u32 => self.cancel_edit(),
+                x if x == 0x56 && ctrl => self.paste_clipboard(), // Ctrl+V
+                _ => {}
+            }
+            return;
+        }
+        if vk == VK_ESCAPE.0 as u32 {
+            if self.view == View::Settings {
+                self.view = View::Main;
+            } else if self.search_open {
+                self.search_open = false;
+                self.search_text.clear();
+            } else if self.expanded.is_some() {
+                self.expanded = None;
+            }
+            window::invalidate_rect(self.hwnd);
+        }
+        let _ = VK_BACK.0;
+        let _ = VK_DELETE.0;
+        let _ = VK_END.0;
+        let _ = VK_HOME.0;
+        let _ = VK_LEFT.0;
+        let _ = VK_RIGHT.0;
+        let _ = VK_UP_CODE;
+        let _ = VK_DOWN_CODE;
+    }
+
+    // ── 动作 ──
+
+    pub fn execute(&mut self, act: Action) {
+        if !matches!(act, Action::AliasBox(_) | Action::SearchBox) {
+            self.commit_edit();
+        }
+        match act {
+            Action::HidePanel => self.hide_panel(),
+            Action::ToggleSettings => {
+                self.view = if self.view == View::Settings { View::Main } else { View::Settings };
+                self.settings_scroll = 0;
+            }
+            Action::BackToMain => { self.view = View::Main; }
+            Action::ToggleGlobal => {
+                let next = !self.engine.settings.enabled;
+                self.engine.set_global_enabled(next);
+                self.sync_tray_tip();
+            }
+            Action::Pick => self.start_picker(),
+            Action::RefreshShots => {
+                self.engine.refresh_bound_targets();
+                self.engine.request_snapshots();
+                self.set_notice("已刷新目标几何与缩略图".into());
+            }
+            Action::Filter(f) => { self.filter = f; self.list_scroll = 0; }
+            Action::ToggleSearch => {
+                self.search_open = !self.search_open;
+                if !self.search_open {
+                    self.search_text.clear();
+                } else {
+                    self.focus_field(EditField::Search);
+                }
+            }
+            Action::SearchBox => self.focus_field(EditField::Search),
+            Action::SelectCard(i) => {
+                let next = if self.expanded == Some(i) { None } else { Some(i) };
+                self.expanded = next;
+                self.expand_dirty = next.is_some();
+                self.selected = next;
+                self.engine.bring_target_to_top(i);
+            }
+            Action::ToggleEnabled(i) => {
+                if let Some(c) = self.engine.targets().into_iter().find(|c| c.index == i) {
+                    self.engine.set_target_enabled(i, !c.enabled);
+                }
+            }
+            Action::ToggleCardBackdrop(i) => {
+                let cur = self.engine.effective_backdrop(i);
+                self.engine.set_target_backdrop(i, !cur);
+                self.set_notice("已切换黑底板（已设为自定义，可恢复与全局同步）".into());
+            }
+            Action::RestoreCardBackdrop(i) => {
+                self.engine.restore_target_backdrop(i);
+                self.set_notice("黑底板已恢复与全局同步".into());
+            }
+            Action::RestoreGlobalCard(i) => self.engine.restore_global(Some(i)),
+            Action::RemoveCard(i) => {
+                let name = self.engine.targets().into_iter().find(|c| c.index == i).map(|c| c.display_name).unwrap_or_default();
+                let text = to_wide(&format!("从列表移除「{}」并立即还原该窗口？", name));
+                let cap = to_wide("移除目标 · 暗幕");
+                let ans = unsafe { MessageBoxW(self.hwnd, PCWSTR(text.as_ptr()), PCWSTR(cap.as_ptr()), MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) };
+                if ans == IDYES {
+                    self.engine.remove_target(i);
+                    if self.expanded == Some(i) { self.expanded = None; }
+                    if self.selected == Some(i) { self.selected = None; }
+                    self.set_notice("目标已移除并还原".into());
+                }
+            }
+            Action::RebindNow(_i) => {
+                let n = self.engine.rebind_scan_now();
+                self.set_notice(if n > 0 { format!("重连成功，新绑定了 {} 个窗口", n) } else { "暂未找到对应窗口，将继续自动重试".into() });
+            }
+            Action::AliasBox(i) => self.focus_field(EditField::Alias(i)),
+            Action::ToggleGlobalBackdrop => {
+                let next = !self.engine.settings.backdrop_black_plate;
+                self.engine.set_backdrop_black_plate(next);
+            }
+            Action::ToggleAutoStart => {
+                let next = !self.engine.settings.start_with_windows;
+                self.engine.set_start_with_windows(next);
+                self.set_notice(if next { "已开启开机自启（/startup 静默驻留托盘）".into() } else { "已关闭开机自启".into() });
+            }
+            Action::ToggleMinTray => {
+                let next = !self.engine.settings.minimize_to_tray;
+                self.engine.set_minimize_to_tray(next);
+            }
+            Action::OpenConfigDir => {
+                if let Some(dir) = self.engine.config_path().parent() {
+                    let dw = to_wide(&dir.to_string_lossy());
+                    unsafe { ShellExecuteW(NULL_HWND, windows::core::w!("open"), PCWSTR(dw.as_ptr()), None, None, SW_SHOWNORMAL); }
+                }
+            }
+            Action::CheckUpdate => self.start_update_check(),
+            Action::DownloadUpdate => self.start_update_download(),
+            Action::OpenGithub => unsafe {
+                ShellExecuteW(NULL_HWND, windows::core::w!("open"), windows::core::w!("https://github.com/Simiely/WindowTinter"), None, None, SW_SHOWNORMAL);
+            },
+            Action::ResetDefaults => {
+                self.engine.reset_defaults();
+                self.set_notice("已恢复默认参数（压暗 50% · 圆角 14px · 底板开）".into());
+            }
+        }
+        window::invalidate_rect(self.hwnd);
+    }
+
+    pub fn apply_slider(&mut self, kind: SliderKind, track: &Rect, x: i32) {
+        let frac = ((x - track.left) as f32 / track.width().max(1) as f32).clamp(0.0, 1.0);
+        match kind {
+            SliderKind::TargetDim(i) => {
+                let v = (frac * 100.0).round() as i32;
+                self.engine.set_target_dim(i, v);
+            }
+            SliderKind::TargetCorner(i) => {
+                let v = (frac * 32.0).round() as i32;
+                self.engine.set_target_corner(i, v);
+            }
+            SliderKind::GlobalDim => {
+                let v = (frac * 100.0).round() as i32;
+                self.engine.set_global_dim(v);
+            }
+            SliderKind::GlobalCorner => {
+                let v = (frac * 32.0).round() as i32;
+                self.engine.set_global_corner(v);
+            }
+        }
+        window::invalidate_rect(self.hwnd);
+    }
+
+    // ── 拾取 ──
+
+    fn start_picker(&mut self) {
+        if self.picker.is_some() {
+            return;
+        }
+        self.picker_owner_visible = self.is_open();
+        if self.picker_owner_visible {
+            window::show_window(self.hwnd, SW_HIDE);
+        }
+        match Picker::open(self.hwnd) {
+            Some(p) => {
+                let ph = p.hwnd;
+                self.picker = Some(p);
+                window::set_timer(self.hwnd, TIMER_PICKER, 30);
+                crate::win32::menu::set_foreground_window(ph);
+            }
+            None => {
+                if self.picker_owner_visible {
+                    self.show_main();
+                }
+                self.set_notice("无法打开拾取器".into());
+            }
+        }
+    }
+
+    fn picker_tick(&mut self) {
+        if let Some(p) = self.picker.as_mut() {
+            p.on_tick_poll();
+        }
+        for ev in picker::drain_events() {
+            if let Some(p) = self.picker.as_mut() {
+                match ev {
+                    x if x == picker::PICK_EVT_MOUSE_MOVE => p.on_mouse_move(),
+                    x if x == picker::PICK_EVT_LEFT_CLICK => { p.on_left_click(); }
+                    x if x == picker::PICK_EVT_CANCEL => p.on_cancel(),
+                    _ => {}
+                }
+            }
+        }
+        let done = self.picker.as_ref().map(|p| p.selected.is_some() || p.cancelled).unwrap_or(false);
+        if done {
+            window::kill_timer(self.hwnd, TIMER_PICKER);
+            picker::drain_events();
+            if let Some(p) = self.picker.take() {
+                let sel = p.selected;
+                drop(p);
+                if self.picker_owner_visible {
+                    self.picker_owner_visible = false;
+                    self.show_main();
+                }
+                if let Some(h) = sel {
+                    match self.engine.add_target_from_hwnd(h) {
+                        Ok(idx) => {
+                            self.view = View::Main;
+                            self.filter = 0;
+                            self.selected = Some(idx);
+                            self.expanded = Some(idx);
+                            self.expand_dirty = true;
+                            self.set_notice("已添加并绑定目标窗口".into());
+                        }
+                        Err(e) => self.set_notice(e),
+                    }
+                }
+            }
+            window::invalidate_rect(self.hwnd);
+        }
+    }
+
+    // ── 在线更新 ──
+
+    fn start_update_check(&mut self) {
+        if self.downloading {
+            return;
+        }
+        self.update_progress = "正在检查最新版本…".to_string();
+        self.set_notice("正在后台检查更新…".into());
+        let mh = hwnd_val(self.hwnd);
+        std::thread::spawn(move || {
+            let res = update::check_manifest();
+            if let Ok(mut q) = update_queue().lock() {
+                q.push(UpdateMsg::Checked(res));
+            }
+            let _ = unsafe { PostMessageW(hwnd_from_val(mh), WM_APP_NUI_UPDATE, WPARAM(0), LPARAM(0)) };
+        });
+    }
+
+    fn start_update_download(&mut self) {
+        let Some(info) = self.release.clone() else { return };
+        self.downloading = true;
+        self.update_progress = "准备下载安装包…".to_string();
+        window::invalidate_rect(self.hwnd);
+        let mh = hwnd_val(self.hwnd);
+        std::thread::spawn(move || {
+            let res = update::download_and_stage(&info, None, |s| {
+                if let Ok(mut q) = update_queue().lock() {
+                    q.push(UpdateMsg::Progress(s.to_string()));
+                }
+                let _ = unsafe { PostMessageW(hwnd_from_val(mh), WM_APP_NUI_UPDATE, WPARAM(0), LPARAM(0)) };
+            });
+            if let Ok(mut q) = update_queue().lock() {
+                q.push(UpdateMsg::Staged(res));
+            }
+            let _ = unsafe { PostMessageW(hwnd_from_val(mh), WM_APP_NUI_UPDATE, WPARAM(0), LPARAM(0)) };
+        });
+    }
+
+    fn handle_update_msgs(&mut self) {
+        let msgs: Vec<UpdateMsg> = update_queue().lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default();
+        for m in msgs {
+            match m {
+                UpdateMsg::Checked(res) => match res {
+                    Ok(info) => {
+                        if update::is_newer(&info.version, env!("CARGO_PKG_VERSION")) {
+                            let v = info.version.clone();
+                            self.release = Some(info);
+                            self.update_progress = format!("发现新版本 v{}，点击下方「下载并安装」", v);
+                        } else {
+                            self.release = None;
+                            self.update_progress = format!("当前已是最新版本 v{}", env!("CARGO_PKG_VERSION"));
+                        }
+                    }
+                    Err(e) => {
+                        self.release = None;
+                        self.update_progress = format!("检查更新失败：{}", e);
+                    }
+                },
+                UpdateMsg::Progress(text) => {
+                    self.update_progress = text;
+                }
+                UpdateMsg::Staged(res) => {
+                    self.downloading = false;
+                    match res {
+                        Ok(staged) => {
+                            let ver = self.release.as_ref().map(|r| r.version.clone()).unwrap_or_default();
+                            match update::write_apply_script(&staged, &ver).and_then(|s| update::launch_apply_script(&s)) {
+                                Ok(()) => {
+                                    log("native_ui: update staged, quitting normally for restore");
+                                    self.quit_now(); // 内部 engine.shutdown() 先还原全部目标
+                                    return;
+                                }
+                                Err(e) => self.update_progress = format!("准备安装失败：{}", e),
+                            }
+                        }
+                        Err(e) => self.update_progress = format!("下载失败：{}", e),
+                    }
+                }
+            }
+        }
+        window::invalidate_rect(self.hwnd);
+    }
+
+    // ── 消息分发 ──
+
+    pub fn handle_message(&mut self, hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+        match msg {
+            WM_NCCALCSIZE => {
+                if wparam.0 != 0 {
+                    return LRESULT(0);
+                }
+                return window::def_window_proc(hwnd, msg, wparam, lparam);
+            }
+            WM_NCHITTEST => {
+                let r = self.nc_hit_test(lparam);
+                if r != 0 {
+                    return LRESULT(r);
+                }
+                return window::def_window_proc(hwnd, msg, wparam, lparam);
+            }
+            WM_GETMINMAXINFO => {
+                let mut mi = MONITORINFO { cbSize: core::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+                unsafe {
+                    let mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+                    let _ = GetMonitorInfoW(mon, &mut mi);
+                }
+                let mmi = unsafe { &mut *(lparam.0 as *mut MINMAXINFO) };
+                let dpi = window::get_dpi_for_window(hwnd).max(96);
+                mmi.ptMinTrackSize.x = (MIN_W_DIP as f32 * dpi as f32 / 96.0).round() as i32;
+                mmi.ptMinTrackSize.y = (MIN_H_DIP as f32 * dpi as f32 / 96.0).round() as i32;
+                return LRESULT(0);
+            }
+            WM_DPICHANGED => {
+                if lparam.0 != 0 {
+                    let r = unsafe { &*(lparam.0 as *const windows::Win32::Foundation::RECT) };
+                    let _ = window::set_window_pos(hwnd, NULL_HWND, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
+                }
+                window::invalidate_rect(hwnd);
+                return LRESULT(0);
+            }
+            WM_PAINT => {
+                let mut cr = windows::Win32::Foundation::RECT::default();
+                unsafe { let _ = GetClientRect(hwnd, &mut cr); };
+                let w = (cr.right - cr.left).max(1);
+                let h = (cr.bottom - cr.top).max(1);
+                let dpi = window::get_dpi_for_window(hwnd).max(96);
+                if self.render.resize_surface(w, h, dpi) {
+                    // 渲染目标重建后旧缩略图位图已失效，需清空并重新抓图
+                    self.thumbs.clear();
+                    self.engine.request_snapshots();
+                }
+                self.draw();
+                if self.caret_active {
+                    unsafe { let _ = HideCaret(hwnd); }
+                }
+                self.render.present(hwnd);
+                if self.caret_active {
+                    unsafe { let _ = ShowCaret(hwnd); }
+                }
+                return LRESULT(0);
+            }
+            WM_ERASEBKGND => return LRESULT(1),
+            WM_NCLBUTTONDOWN => {
+                let code = wparam.0 as u32;
+                if (HTLEFT..=HTBOTTOMRIGHT).contains(&code) {
+                    // WS_POPUP 无原生 WS_THICKFRAME 模态缩放，自行接管边缘拖拽缩放
+                    let mut wr = windows::Win32::Foundation::RECT::default();
+                    let mut cp = windows::Win32::Foundation::POINT::default();
+                    unsafe {
+                        let _ = GetWindowRect(hwnd, &mut wr);
+                        let _ = GetCursorPos(&mut cp);
+                    }
+                    self.resize_ht = code;
+                    self.resize_origin = (cp.x, cp.y, wr.left, wr.top, wr.right - wr.left, wr.bottom - wr.top);
+                    unsafe { let _ = SetCapture(hwnd); };
+                    return LRESULT(0);
+                }
+                return window::def_window_proc(hwnd, msg, wparam, lparam);
+            }
+            WM_MOUSEMOVE => {
+                let x = (lparam.0 & 0xFFFF) as i16 as i32;
+                let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+                if self.resize_ht != 0 {
+                    let mut cp = windows::Win32::Foundation::POINT::default();
+                    unsafe { let _ = GetCursorPos(&mut cp); };
+                    let (sx, sy, ox, oy, ow, oh) = self.resize_origin;
+                    let dx = cp.x - sx;
+                    let dy = cp.y - sy;
+                    let dpi = window::get_dpi_for_window(hwnd).max(96);
+                    let min_w = (MIN_W_DIP as f32 * dpi as f32 / 96.0).round() as i32;
+                    let min_h = (MIN_H_DIP as f32 * dpi as f32 / 96.0).round() as i32;
+                    let mut nx = ox;
+                    let mut ny = oy;
+                    let mut nw = ow;
+                    let mut nh = oh;
+                    match self.resize_ht {
+                        HTLEFT | HTTOPLEFT | HTBOTTOMLEFT => {
+                            let nl = (ox + dx).min(ox + ow - min_w);
+                            nx = nl;
+                            nw = ox + ow - nl;
+                        }
+                        HTRIGHT | HTTOPRIGHT | HTBOTTOMRIGHT => {
+                            nw = (ow + dx).max(min_w);
+                        }
+                        _ => {}
+                    }
+                    match self.resize_ht {
+                        HTTOP | HTTOPLEFT | HTTOPRIGHT => {
+                            let nt = (oy + dy).min(oy + oh - min_h);
+                            ny = nt;
+                            nh = oy + oh - nt;
+                        }
+                        HTBOTTOM | HTBOTTOMLEFT | HTBOTTOMRIGHT => {
+                            nh = (oh + dy).max(min_h);
+                        }
+                        _ => {}
+                    }
+                    let _ = window::set_window_pos(hwnd, NULL_HWND, nx, ny, nw, nh, SWP_NOZORDER | SWP_NOACTIVATE);
+                    window::invalidate_rect(hwnd);
+                    return LRESULT(0);
+                }
+                let changed = self.hover_pos != (x, y);
+                self.hover_pos = (x, y);
+                if let Some((kind, tr)) = self.active_slider {
+                    self.apply_slider(kind, &tr, x);
+                } else if changed {
+                    window::invalidate_rect(hwnd);
+                }
+                return LRESULT(0);
+            }
+            WM_LBUTTONDOWN => {
+                let x = (lparam.0 & 0xFFFF) as i16 as i32;
+                let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+                unsafe { let _ = SetFocus(hwnd); };
+                // 点击文本输入框内部（非别名框按钮区域）移动光标位置
+                let found = self.hits.iter().rev().find(|h| h.rect.contains(x, y)).cloned();
+                match found {
+                    Some(h) => match h.kind {
+                        HitKind::Slider(kind) => {
+                            self.commit_edit();
+                            self.active_slider = Some((kind, h.rect));
+                            let _ = unsafe { SetCapture(hwnd) };
+                            self.apply_slider(kind, &h.rect, x);
+                        }
+                        HitKind::Button(act) => {
+                            self.execute(act);
+                        }
+                    },
+                    None => self.commit_edit(),
+                }
+                window::invalidate_rect(hwnd);
+                return LRESULT(0);
+            }
+            WM_LBUTTONUP | WM_NCLBUTTONUP => {
+                if self.resize_ht != 0 {
+                    self.resize_ht = 0;
+                    unsafe { let _ = ReleaseCapture(); };
+                    self.save_window_state();
+                    self.engine.save_settings();
+                } else if msg == WM_LBUTTONUP && self.active_slider.take().is_some() {
+                    unsafe { let _ = ReleaseCapture(); };
+                    self.engine.save_settings();
+                }
+                return LRESULT(0);
+            }
+            WM_CAPTURECHANGED => {
+                if self.resize_ht != 0 {
+                    self.resize_ht = 0;
+                    self.save_window_state();
+                    self.engine.save_settings();
+                }
+                if self.active_slider.take().is_some() {
+                    self.engine.save_settings();
+                }
+                return LRESULT(0);
+            }
+            WM_MOUSEWHEEL => {
+                let delta = ((wparam.0 >> 16) & 0xFFFF) as i16 as i32;
+                let step = -delta / 120 * self.render.px(42);
+                match self.view {
+                    View::Main => {
+                        self.list_scroll = (self.list_scroll + step).clamp(0, self.list_max_scroll.max(0));
+                    }
+                    View::Settings => {
+                        self.settings_scroll = (self.settings_scroll + step).clamp(0, self.settings_max_scroll.max(0));
+                    }
+                }
+                window::invalidate_rect(self.hwnd);
+                return LRESULT(0);
+            }
+            WM_CHAR | WM_IME_CHAR => {
+                let ch = wparam.0 as u32;
+                if ch == 8 || ch == 13 || ch == 27 {
+                    return LRESULT(0);
+                }
+                if let Some(c) = char::from_u32(ch) {
+                    if !c.is_control() {
+                        self.insert_text(&c.to_string());
+                    }
+                }
+                return LRESULT(0);
+            }
+            WM_KEYDOWN => {
+                self.on_key_down(wparam);
+                return LRESULT(0);
+            }
+            WM_KILLFOCUS => {
+                if self.caret_active {
+                    unsafe { let _ = HideCaret(self.hwnd); }
+                }
+                return LRESULT(0);
+            }
+            WM_SETFOCUS => {
+                if self.edit_focus.is_some() && self.caret_active {
+                    unsafe { let _ = ShowCaret(self.hwnd); }
+                    self.update_caret_pos();
+                }
+                return LRESULT(0);
+            }
+            WM_SIZE | WM_EXITSIZEMOVE => {
+                if msg == WM_EXITSIZEMOVE {
+                    self.save_window_state();
+                    self.engine.save_settings();
+                }
+                window::invalidate_rect(self.hwnd);
+                return LRESULT(0);
+            }
+            WM_CLOSE => {
+                self.request_close();
+                return LRESULT(0);
+            }
+            WM_TIMER => {
+                match wparam.0 {
+                    TIMER_PICKER => self.picker_tick(),
+                    TIMER_IDLE_POLL => {
+                        self.drain_queues();
+                        if self.notice.as_ref().map(|(_, t)| t.elapsed() > Duration::from_millis(4200)).unwrap_or(false) {
+                            self.notice = None;
+                            window::invalidate_rect(hwnd);
+                        }
+                        if UI_DIRTY.load(Ordering::Relaxed) {
+                            self.drain_queues();
+                            window::invalidate_rect(hwnd);
+                        }
+                    }
+                    _ => {}
+                }
+                return LRESULT(0);
+            }
+            WM_HOTKEY => {
+                if wparam.0 as i32 == HOTKEY_GLOBAL {
+                    self.execute(Action::ToggleGlobal);
+                }
+                return LRESULT(0);
+            }
+            WM_APP_NUI_EVENT => {
+                self.drain_queues();
+                window::invalidate_rect(self.hwnd);
+                return LRESULT(0);
+            }
+            WM_APP_NUI_UPDATE => {
+                self.handle_update_msgs();
+                return LRESULT(0);
+            }
+            WM_APP_NUI_SHOW => {
+                self.show_main();
+                return LRESULT(0);
+            }
+            m if m == picker::WM_APP_PICKER_EVENT => {
+                self.picker_tick();
+                return LRESULT(0);
+            }
+            m if m == TRAY_CALLBACK_MSG => {
+                let ev = (lparam.0 & 0xFFFF) as u32;
+                if ev == WM_LBUTTONUP || ev == WM_LBUTTONDBLCLK {
+                    self.toggle_window();
+                } else if ev == WM_RBUTTONUP || ev == WM_CONTEXTMENU {
+                    self.show_tray_menu();
+                }
+                return LRESULT(0);
+            }
+            _ => {}
+        }
+        window::def_window_proc(hwnd, msg, wparam, lparam)
+    }
+
+    fn nc_hit_test(&self, lparam: LPARAM) -> isize {
+        let mut wr = windows::Win32::Foundation::RECT::default();
+        if unsafe { GetWindowRect(self.hwnd, &mut wr) }.is_err() {
+            return 0;
+        }
+        let sx = (lparam.0 & 0xFFFF) as i16 as i32;
+        let sy = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+        let lx = sx - wr.left;
+        let ly = sy - wr.top;
+        let w = wr.right - wr.left;
+        let h = wr.bottom - wr.top;
+        let dpi = window::get_dpi_for_window(self.hwnd).max(96);
+        let b = ((6.0 * dpi as f32 / 96.0).round() as i32).max(4);
+        if lx < b && ly < b { return HTTOPLEFT as isize; }
+        if lx >= w - b && ly < b { return HTTOPRIGHT as isize; }
+        if lx < b && ly >= h - b { return HTBOTTOMLEFT as isize; }
+        if lx >= w - b && ly >= h - b { return HTBOTTOMRIGHT as isize; }
+        if lx < b { return HTLEFT as isize; }
+        if lx >= w - b { return HTRIGHT as isize; }
+        if ly < b { return HTTOP as isize; }
+        if ly >= h - b { return HTBOTTOM as isize; }
+        let hh = (HEADER_H_DIP as f32 * dpi as f32 / 96.0).round() as i32;
+        if ly >= b && ly < hh {
+            for hit in &self.hits {
+                if hit.rect.contains(lx, ly) {
+                    return HTCLIENT as isize;
+                }
+            }
+            return HTCAPTION as isize;
+        }
+        HTCLIENT as isize
+    }
+
+    pub fn target_cards(&self) -> Vec<TargetCard> {
+        self.engine.targets()
+    }
+}
+
+pub unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    APP_PTR.with(|cell| {
+        let p = cell.get();
+        if p.is_null() {
+            window::def_window_proc(hwnd, msg, wparam, lparam)
+        } else {
+            (&mut *p).handle_message(hwnd, msg, wparam, lparam)
+        }
+    })
+}

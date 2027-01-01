@@ -1,0 +1,63 @@
+[package]
+name = "WindowTinter"
+version = "8.1.1"
+edition = "2021"
+authors = ["Simiely"]
+description = "暗幕 WindowTinter - Rust 原生单文件版"
+license = "MIT"
+
+[lib]
+name = "window_tinter"
+path = "src/lib.rs"
+
+[[bin]]
+name = "WindowTinter"
+path = "src/main.rs"
+
+[[bin]]
+name = "core_demo"
+path = "src/bin/core_demo.rs"
+
+[[bin]]
+name = "ui_demo"
+path = "src/bin/ui_demo.rs"
+
+[dependencies]
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+ureq = { version = "2.12.1", default-features = false, features = ["tls"] }
+zip = { version = "2.6.1", default-features = false, features = ["deflate"] }
+sha2 = "0.10.9"
+windows = { version = "0.58.0", features = [
+    "Win32_Foundation",
+    "Foundation_Numerics",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
+    "Win32_Graphics_GdiPlus",
+    "Win32_Graphics_Direct2D",
+    "Win32_Graphics_Direct2D_Common",
+    "Win32_Graphics_DirectWrite",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_Storage_Xps",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Registry",
+    "Win32_System_DataExchange",
+    "Win32_System_Memory",
+    "Win32_System_Threading",
+    "Win32_UI_Accessibility",
+    "Win32_UI_Controls",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "unwind"
+strip = "symbols"

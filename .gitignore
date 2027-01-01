@@ -1,0 +1,9 @@
+/target/
+/settings.json
+/settings.json.tmp
+/local.json
+/native_ui_demo.settings.json
+/logs/
+*.log
+*.log.1
+*.log.2
