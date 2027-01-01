@@ -77,6 +77,8 @@ fn main() {
             update_progress: String::new(),
             resize_ht: 0,
             resize_origin: (0, 0, 0, 0, 0, 0),
+            hotkey_registered: true,
+            checking_update: false,
         };
 
         let w = app.render.px(404);

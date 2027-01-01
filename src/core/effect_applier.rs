@@ -46,7 +46,7 @@ fn apply_core(
     }
     let rect_valid = plate_wanted && rect.valid();
 
-    let restore_alpha = if entry.state_captured && entry.original_layered {
+    let restore_alpha = if entry.state_captured && entry.original_layered && entry.original_uses_lwa && entry.original_alpha_known {
         entry.original_alpha
     } else {
         255
@@ -64,19 +64,24 @@ fn apply_core(
         restore_alpha,
         entry.state_captured && entry.original_topmost,
     );
-    sync(entry, h, desired, rect);
+    sync(entry, h, desired, rect, restore_alpha);
 }
 
-fn sync(entry: &mut TargetEntry, h: HWND, desired: TargetState, rect: Rect) {
+fn sync(entry: &mut TargetEntry, h: HWND, desired: TargetState, rect: Rect, restore_alpha: u8) {
     let mut applied = entry.applied;
 
     if desired.alpha != applied.alpha {
-        if desired.effect_on && desired.alpha < 255 && entry.originally_layered.is_none() {
+        if desired.effect_on && desired.alpha < restore_alpha && entry.originally_layered.is_none() {
             diag_inc!(exstyle);
             let ex = window::get_window_ex_style(h);
             entry.originally_layered = Some((ex & WS_EX_LAYERED_VALUE) != 0);
         }
-        set_target_alpha(h, desired.alpha, entry.originally_layered.unwrap_or(false));
+        if desired.alpha >= restore_alpha {
+            // 恢复原透明度统一走精确还原入口：对纯 ULW 窗口解锁 WS_EX_LAYERED，绝不调 SetLayeredWindowAttributes(255)
+            restore_layered_state_only(entry, h);
+        } else {
+            set_target_alpha(h, desired.alpha, entry.originally_layered.unwrap_or(false));
+        }
         applied.alpha = desired.alpha;
     }
 
@@ -182,53 +187,91 @@ pub fn capture_original_state(entry: &mut TargetEntry, h: HWND) {
     entry.original_alpha_known = false;
     entry.original_alpha = 255;
 
+    entry.original_color_key = 0;
+    entry.original_alpha_flags = 0;
+    entry.original_uses_lwa = false;
+
     if entry.original_layered {
         let mut a = 0u8;
+        let mut key = COLORREF(0);
         let mut flags = LAYERED_WINDOW_ATTRIBUTES_FLAGS::default();
-        if unsafe { GetLayeredWindowAttributes(h, None, Some(&mut a), Some(&mut flags)) }.is_ok()
-            && (flags & LWA_ALPHA) == LWA_ALPHA
-        {
-            entry.original_alpha = a;
-            entry.original_alpha_known = true;
+        // 官方文档：GetLayeredWindowAttributes 仅对曾调用 SetLayeredWindowAttributes 的窗口成功，纯 ULW 窗口会失败
+        if unsafe { GetLayeredWindowAttributes(h, Some(&mut key), Some(&mut a), Some(&mut flags)) }.is_ok() {
+            entry.original_uses_lwa = true;
+            entry.original_alpha_flags = flags.0;
+            if (flags & LWA_ALPHA) == LWA_ALPHA {
+                entry.original_alpha = a;
+                entry.original_alpha_known = true;
+            }
+            if (flags & LWA_COLORKEY) == LWA_COLORKEY {
+                entry.original_color_key = key.0;
+            }
         }
     }
     entry.state_captured = true;
 }
 
-/// 只回滚本程序可能改动的 LAYERED / TOPMOST 位与 alpha，不整体覆盖 ExStyle
+/// 恢复原分层/非分层外观的唯一入口（所有「回原亮度」路径共用）：
+/// - 非原分层：移除我们加的 WS_EX_LAYERED，不调用 SetLayeredWindowAttributes
+/// - 原 LWA 分层：精确还原原 flags/colorkey/alpha
+/// - 纯 ULW 逐像素分层：清除并重新设置 WS_EX_LAYERED 解除 SetLayeredWindowAttributes 锁定，且不再调 SetLayeredWindowAttributes
+fn restore_layered_state_only(entry: &TargetEntry, h: HWND) {
+    let ex = window::get_window_ex_style(h);
+    let has_layered = (ex & WS_EX_LAYERED_VALUE) != 0;
+    if !entry.original_layered {
+        if has_layered {
+            if !window::set_window_ex_style(h, ex & !WS_EX_LAYERED_VALUE) {
+                log(&format!("restore clear LAYERED failed for 0x{:X}", h.0 as isize));
+            }
+            window::redraw_window(h);
+        }
+        return;
+    }
+
+    if entry.original_uses_lwa {
+        if !has_layered && !window::set_window_ex_style(h, ex | WS_EX_LAYERED_VALUE) {
+            log(&format!("restore set LAYERED failed for 0x{:X}", h.0 as isize));
+        }
+        let mut flags = LAYERED_WINDOW_ATTRIBUTES_FLAGS(entry.original_alpha_flags);
+        if flags.0 == 0 {
+            flags = LWA_ALPHA;
+        }
+        if unsafe { SetLayeredWindowAttributes(h, COLORREF(entry.original_color_key), entry.original_alpha, flags) }.is_err() {
+            log(&format!("restore SetLayeredWindowAttributes failed for 0x{:X}", h.0 as isize));
+        }
+        window::invalidate_rect(h);
+    } else {
+        // 纯 ULW 窗口：微软官方明确要求清除并再次设置 WS_EX_LAYERED 位以恢复 UpdateLayeredWindow
+        if has_layered && !window::set_window_ex_style(h, ex & !WS_EX_LAYERED_VALUE) {
+            log(&format!("ULW unlock clear LAYERED failed for 0x{:X}", h.0 as isize));
+        }
+        let ex_mid = window::get_window_ex_style(h);
+        if !window::set_window_ex_style(h, ex_mid | WS_EX_LAYERED_VALUE) {
+            log(&format!("ULW unlock re-set LAYERED failed for 0x{:X}", h.0 as isize));
+        }
+    }
+}
+
+/// 只回滚本程序可能改动的 LAYERED / TOPMOST 位与 alpha/色键，不整体覆盖 ExStyle
 pub fn restore_target_state(entry: &TargetEntry) {
     let h = entry.tracker.target_handle;
     if h == NULL_HWND || !crate::win32::is_window(h) {
         return;
     }
     if !entry.state_captured {
+        // 防御分支：未捕获原状态时绝不改动 TOPMOST（不能误删原本置顶窗口的 TOPMOST 位）
         if entry.applied.alpha != 255 {
             set_target_alpha(h, 255, entry.originally_layered.unwrap_or(false));
         }
-        set_target_topmost(h, false);
         return;
     }
 
-    let ex = window::get_window_ex_style(h);
-    if entry.original_layered {
-        if (ex & WS_EX_LAYERED_VALUE) == 0 {
-            window::set_window_ex_style(h, ex | WS_EX_LAYERED_VALUE);
-        }
-        if entry.original_alpha_known {
-            let _ = unsafe {
-                SetLayeredWindowAttributes(h, COLORREF(0), entry.original_alpha, LWA_ALPHA)
-            };
-        }
-        window::invalidate_rect(h);
-    } else if (ex & WS_EX_LAYERED_VALUE) != 0 {
-        window::set_window_ex_style(h, ex & !WS_EX_LAYERED_VALUE);
-        window::redraw_window(h);
-    }
+    restore_layered_state_only(entry, h);
 
     let ex2 = window::get_window_ex_style(h);
     let is_top_now = (ex2 & WS_EX_TOPMOST_VALUE) != 0;
     if is_top_now != entry.original_topmost {
-        let _ = window::set_window_pos(
+        if !window::set_window_pos(
             h,
             if entry.original_topmost { HWND_TOPMOST } else { HWND_NOTOPMOST },
             0,
@@ -236,6 +279,176 @@ pub fn restore_target_state(entry: &TargetEntry) {
             0,
             0,
             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+        ) {
+            log(&format!("restore TOPMOST failed for 0x{:X}", h.0 as isize));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::core::w;
+    use windows::Win32::UI::WindowsAndMessaging::{HMENU, WS_POPUP, WS_EX_TOPMOST};
+
+    fn make_layered_hwnd(topmost: bool, color_key: u32, alpha: u8) -> HWND {
+        let ex = WS_EX_LAYERED | if topmost { WS_EX_TOPMOST } else { WINDOW_EX_STYLE(0) };
+        let h = unsafe {
+            CreateWindowExW(
+                ex,
+                w!("STATIC"),
+                w!("wt_effect_test"),
+                WS_POPUP,
+                0,
+                0,
+                120,
+                80,
+                HWND::default(),
+                HMENU::default(),
+                crate::win32::window::get_module_handle(),
+                None,
+            )
+        }
+        .expect("create layered test window");
+        unsafe { SetLayeredWindowAttributes(h, COLORREF(color_key), alpha, LWA_COLORKEY | LWA_ALPHA) }
+            .expect("set layered attrs");
+        h
+    }
+
+    #[test]
+    fn restores_colorkey_alpha_and_preserves_topmost() {
+        let h = make_layered_hwnd(true, 0x0011_2233, 200);
+        let mut e = TargetEntry::new(
+            crate::domain::target_info::TargetInfo::new("test", "test", "STATIC"),
+            |_, _| {},
         );
+        e.tracker.target_handle = h;
+        capture_original_state(&mut e, h);
+        assert_eq!(e.original_color_key, 0x0011_2233);
+        assert!(e.original_alpha_flags & LWA_COLORKEY.0 != 0);
+
+        set_target_alpha(h, 120, true);
+        restore_target_state(&e);
+        let mut a = 0u8;
+        let mut key = COLORREF(0);
+        let mut flags = LAYERED_WINDOW_ATTRIBUTES_FLAGS::default();
+        unsafe { GetLayeredWindowAttributes(h, Some(&mut key), Some(&mut a), Some(&mut flags)) }
+            .expect("get restored attrs");
+        assert_eq!(a, 200);
+        assert_eq!(key.0, 0x0011_2233);
+        assert!((flags & LWA_COLORKEY) == LWA_COLORKEY);
+
+        // 未捕获状态的防御分支也不得取消原本存在的 TOPMOST
+        let mut uncaptured = TargetEntry::new(
+            crate::domain::target_info::TargetInfo::new("test", "test", "STATIC"),
+            |_, _| {},
+        );
+        uncaptured.tracker.target_handle = h;
+        uncaptured.applied.alpha = 120;
+        restore_target_state(&uncaptured);
+        let ex = window::get_window_ex_style(h);
+        assert_ne!(ex & WS_EX_TOPMOST_VALUE, 0, "TOPMOST must be preserved");
+        unsafe { let _ = DestroyWindow(h); };
+    }
+}
+
+#[cfg(test)]
+mod ulw_tests {
+    use super::*;
+    use windows::Win32::Foundation::{POINT, SIZE};
+    use windows::Win32::Graphics::Gdi::*;
+    use windows::Win32::UI::WindowsAndMessaging::WS_POPUP;
+
+    unsafe fn try_ulw(h: HWND) -> bool {
+        let hdc_screen = GetDC(None);
+        let hdc_mem = CreateCompatibleDC(hdc_screen);
+        let bmi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: core::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: 4,
+                biHeight: -4,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut bits = core::ptr::null_mut();
+        let hbmp = CreateDIBSection(hdc_mem, &bmi, DIB_RGB_COLORS, &mut bits, None, 0).unwrap();
+        let old = SelectObject(hdc_mem, HGDIOBJ(hbmp.0));
+        core::slice::from_raw_parts_mut(bits as *mut u32, 16).fill(0x80FF8040u32);
+        let blend = BLENDFUNCTION {
+            BlendOp: AC_SRC_OVER as u8,
+            BlendFlags: 0,
+            SourceConstantAlpha: 255,
+            AlphaFormat: AC_SRC_ALPHA as u8,
+        };
+        let size = SIZE { cx: 4, cy: 4 };
+        let pt_src = POINT { x: 0, y: 0 };
+        let ok = UpdateLayeredWindow(
+            h,
+            hdc_screen,
+            None,
+            Some(&size),
+            hdc_mem,
+            Some(&pt_src),
+            COLORREF(0),
+            Some(&blend),
+            ULW_ALPHA,
+        )
+        .is_ok();
+        SelectObject(hdc_mem, old);
+        let _ = DeleteObject(HGDIOBJ(hbmp.0));
+        let _ = DeleteDC(hdc_mem);
+        ReleaseDC(None, hdc_screen);
+        ok
+    }
+
+    #[test]
+    fn pure_ulw_window_recovers_on_pause_and_on_restore() {
+        let hinst = crate::win32::window::get_module_handle();
+        let h = crate::win32::window::create_window(
+            WS_EX_LAYERED,
+            "STATIC",
+            "ulw_recovery_test",
+            WS_POPUP,
+            0,
+            0,
+            10,
+            10,
+            hinst,
+        );
+        assert_ne!(h, NULL_HWND);
+        unsafe {
+            assert!(try_ulw(h), "initial ULW draw must succeed");
+            // 官方文档：纯 ULW 窗口 GetLayeredWindowAttributes 返回失败
+            assert!(GetLayeredWindowAttributes(h, None, None, None).is_err());
+
+            let mut e = TargetEntry::new(
+                crate::domain::target_info::TargetInfo::new("test", "test", "STATIC"),
+                |_, _| {},
+            );
+            e.tracker.target_handle = h;
+            capture_original_state(&mut e, h);
+            assert!(e.original_layered);
+            assert!(!e.original_uses_lwa, "pure ULW window must be classified as non-LWA");
+
+            // 1) 压暗 50%：施加常量 alpha 后 ULW 暂时被系统锁定（已知系统行为）
+            apply(&mut e, true, true, false, 50);
+            assert!(!try_ulw(h), "SetLayeredWindowAttributes locks ULW while dimming");
+
+            // 2) 全局暂停：必须走统一原状态还原（清位重设 WS_EX_LAYERED），使 ULW 立即恢复可用
+            apply(&mut e, true, false, false, 50);
+            assert!(try_ulw(h), "ULW must be unlocked and usable after pause");
+
+            // 3) 再次压暗后直接解绑/退出 restore_target_state：也必须解锁恢复 ULW
+            apply(&mut e, true, true, false, 50);
+            assert!(!try_ulw(h));
+            restore_target_state(&e);
+            assert!(try_ulw(h), "ULW must be usable again after restore_target_state");
+
+            let _ = DestroyWindow(h);
+        }
     }
 }

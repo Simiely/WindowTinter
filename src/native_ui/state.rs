@@ -18,8 +18,10 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     ReleaseCapture, SetCapture, SetFocus, RegisterHotKey, UnregisterHotKey, GetAsyncKeyState,
+    TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
     MOD_ALT, MOD_NOREPEAT, VK_BACK, VK_DELETE, VK_D, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_RETURN, VK_RIGHT,
 };
+use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -187,6 +189,71 @@ pub struct NativeApp {
     pub resize_ht: u32,
     /// (起点光标屏幕x, 起点光标屏幕y, 起点窗口left, top, width, height)
     pub resize_origin: (i32, i32, i32, i32, i32, i32),
+    pub hotkey_registered: bool,
+    pub checking_update: bool,
+}
+
+/// 删除索引 removed 后，将原先记录的卡片索引映射到新位置：自身被删 → None，其后卡前移一位
+pub fn remap_index_after_remove(idx: Option<usize>, removed: usize) -> Option<usize> {
+    match idx {
+        Some(x) if x == removed => None,
+        Some(x) if x > removed => Some(x - 1),
+        other => other,
+    }
+}
+
+/// 向 buf 的字符光标位置插入过滤后的文本，保证缓冲区总字符数不超过 max_chars；返回是否插入成功
+pub fn insert_capped_text(buf: &mut String, cursor_char: &mut usize, text: &str, max_chars: usize) -> bool {
+    let cur_len = buf.chars().count();
+    *cursor_char = (*cursor_char).min(cur_len);
+    let budget = max_chars.saturating_sub(cur_len);
+    if budget == 0 {
+        return false;
+    }
+    let filtered: String = text.chars().filter(|c| !c.is_control()).take(budget).collect();
+    if filtered.is_empty() {
+        return false;
+    }
+    let bi = buf.char_indices().nth(*cursor_char).map(|(i, _)| i).unwrap_or(buf.len());
+    let added = filtered.chars().count();
+    buf.insert_str(bi, &filtered);
+    *cursor_char += added;
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn remap_index_after_remove_cases() {
+        use super::remap_index_after_remove as f;
+        assert_eq!(f(None, 0), None);
+        assert_eq!(f(Some(2), 2), None);
+        assert_eq!(f(Some(3), 1), Some(2));
+        assert_eq!(f(Some(1), 2), Some(1));
+        assert_eq!(f(Some(0), 0), None);
+    }
+
+    #[test]
+    fn insert_capped_text_limits_total_length_and_utf8_boundaries() {
+        use super::insert_capped_text as ins;
+        let mut s: String = "中".repeat(50);
+        let mut cur = 50usize;
+        assert!(ins(&mut s, &mut cur, &"abc".repeat(20), 60));
+        assert_eq!(s.chars().count(), 60);
+        assert_eq!(cur, 60);
+
+        // 已满 60 字后任何输入不再追加（emoji 不撕裂）
+        assert!(!ins(&mut s, &mut cur, "🎬测试", 60));
+        assert_eq!(s.chars().count(), 60);
+
+        // 中间插入混合 emoji/中文并带控制字符过滤，光标越界自动夹取
+        let mut s2 = String::from("hello");
+        let mut cur2 = 999usize;
+        assert!(ins(&mut s2, &mut cur2, "🎬\n😀世界", 8));
+        assert_eq!(s2.chars().count(), 8);
+        assert_eq!(s2, "hello🎬😀世");
+        assert_eq!(cur2, 8);
+    }
 }
 
 pub fn run_native(config_path: Option<PathBuf>, mutex_name: &str, start_hidden: bool) -> i32 {
@@ -277,7 +344,7 @@ pub fn run_native(config_path: Option<PathBuf>, mutex_name: &str, start_hidden: 
     MAIN_HWND.store(hwnd_val(hwnd), Ordering::Relaxed);
 
     let silent = start_hidden;
-    let engine = EffectEngine::create(make_engine_opts(config_path, silent));
+    let mut engine = EffectEngine::create(make_engine_opts(config_path, silent));
     engine.save_settings();
     position_from_settings(hwnd, &engine.settings);
 
@@ -320,10 +387,15 @@ pub fn run_native(config_path: Option<PathBuf>, mutex_name: &str, start_hidden: 
         update_progress: String::new(),
         resize_ht: 0,
         resize_origin: (0, 0, 0, 0, 0, 0),
+        hotkey_registered: false,
+        checking_update: false,
     });
     APP_PTR.with(|c| c.set(&mut *app as *mut NativeApp));
-    unsafe {
-        let _ = RegisterHotKey(hwnd, HOTKEY_GLOBAL, MOD_ALT | MOD_NOREPEAT, VK_D.0 as u32);
+    let hotkey_ok = unsafe { RegisterHotKey(hwnd, HOTKEY_GLOBAL, MOD_ALT | MOD_NOREPEAT, VK_D.0 as u32) }.is_ok();
+    app.hotkey_registered = hotkey_ok;
+    if !hotkey_ok {
+        log("native_ui: RegisterHotKey Alt+D failed (already registered by another app?)");
+        app.set_notice("全局热键 Alt+D 已被占用，可用开关或托盘切换".into());
     }
     window::set_timer(hwnd, TIMER_IDLE_POLL, 500);
 
@@ -506,12 +578,24 @@ impl NativeApp {
     }
 
     pub fn drain_queues(&mut self) {
+        // 仅保留当前仍绑定有效窗口的缩略图，避免窗口反复销毁重开导致旧 HWND 纹理无限驻留
+        let live: std::collections::HashSet<isize> = self
+            .engine
+            .targets()
+            .into_iter()
+            .filter(|c| c.bound && c.hwnd != 0)
+            .map(|c| c.hwnd)
+            .collect();
         let thumbs: Vec<_> = thumb_queue().lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default();
         for (key, img) in thumbs {
+            if !live.contains(&key) {
+                continue;
+            }
             if let Some(tex) = self.render.create_thumb_texture(img.width, img.height, &img.bgra) {
                 self.thumbs.insert(key, tex);
             }
         }
+        self.thumbs.retain(|k, _| live.contains(k));
         let notices: Vec<String> = notice_queue().lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default();
         for n in notices {
             self.set_notice(n);
@@ -641,18 +725,16 @@ impl NativeApp {
         if self.edit_focus.is_none() {
             return;
         }
-        let filtered: String = text.chars().filter(|c| !c.is_control()).take(60).collect();
-        if filtered.is_empty() {
-            return;
+        let mut cursor = self.cursor_char;
+        let changed = match self.edit_focus {
+            Some(EditField::Search) => insert_capped_text(&mut self.search_text, &mut cursor, text, 60),
+            Some(EditField::Alias(_)) => insert_capped_text(&mut self.alias_buf, &mut cursor, text, 60),
+            None => false,
+        };
+        self.cursor_char = cursor;
+        if changed {
+            self.edit_changed();
         }
-        let cur = self.cursor_char;
-        let added = filtered.chars().count();
-        if let Some(buf) = self.active_buf_mut() {
-            let bi = Self::byte_index_at_char(buf, cur);
-            buf.insert_str(bi, &filtered);
-        }
-        self.cursor_char += added;
-        self.edit_changed();
     }
 
     fn backspace(&mut self) {
@@ -850,14 +932,19 @@ impl NativeApp {
                 let ans = unsafe { MessageBoxW(self.hwnd, PCWSTR(text.as_ptr()), PCWSTR(cap.as_ptr()), MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) };
                 if ans == IDYES {
                     self.engine.remove_target(i);
-                    if self.expanded == Some(i) { self.expanded = None; }
-                    if self.selected == Some(i) { self.selected = None; }
+                    self.expanded = remap_index_after_remove(self.expanded, i);
+                    self.selected = remap_index_after_remove(self.selected, i);
+                    self.expand_dirty = self.expanded.is_some();
                     self.set_notice("目标已移除并还原".into());
                 }
             }
-            Action::RebindNow(_i) => {
-                let n = self.engine.rebind_scan_now();
-                self.set_notice(if n > 0 { format!("重连成功，新绑定了 {} 个窗口", n) } else { "暂未找到对应窗口，将继续自动重试".into() });
+            Action::RebindNow(i) => {
+                let name = self.engine.targets().into_iter().find(|c| c.index == i).map(|c| c.display_name).unwrap_or_default();
+                match self.engine.rebind_index_now(i) {
+                    Some(true) => self.set_notice(format!("「{}」已连接并生效", name)),
+                    Some(false) => self.set_notice(format!("「{}」暂未找到对应窗口，将继续自动重试", name)),
+                    None => self.set_notice("目标已不存在".into()),
+                }
             }
             Action::AliasBox(i) => self.focus_field(EditField::Alias(i)),
             Action::ToggleGlobalBackdrop => {
@@ -866,8 +953,9 @@ impl NativeApp {
             }
             Action::ToggleAutoStart => {
                 let next = !self.engine.settings.start_with_windows;
-                self.engine.set_start_with_windows(next);
-                self.set_notice(if next { "已开启开机自启（/startup 静默驻留托盘）".into() } else { "已关闭开机自启".into() });
+                if self.engine.set_start_with_windows(next) {
+                    self.set_notice(if next { "已开启开机自启（/startup 静默驻留托盘）".into() } else { "已关闭开机自启".into() });
+                }
             }
             Action::ToggleMinTray => {
                 let next = !self.engine.settings.minimize_to_tray;
@@ -876,13 +964,19 @@ impl NativeApp {
             Action::OpenConfigDir => {
                 if let Some(dir) = self.engine.config_path().parent() {
                     let dw = to_wide(&dir.to_string_lossy());
-                    unsafe { ShellExecuteW(NULL_HWND, windows::core::w!("open"), PCWSTR(dw.as_ptr()), None, None, SW_SHOWNORMAL); }
+                    let r = unsafe { ShellExecuteW(NULL_HWND, windows::core::w!("open"), PCWSTR(dw.as_ptr()), None, None, SW_SHOWNORMAL) };
+                    if (r.0 as isize) <= 32 {
+                        self.set_notice(format!("无法打开配置目录（错误码 {}）", r.0 as isize));
+                    }
                 }
             }
             Action::CheckUpdate => self.start_update_check(),
             Action::DownloadUpdate => self.start_update_download(),
-            Action::OpenGithub => unsafe {
-                ShellExecuteW(NULL_HWND, windows::core::w!("open"), windows::core::w!("https://github.com/Simiely/WindowTinter"), None, None, SW_SHOWNORMAL);
+            Action::OpenGithub => {
+                let r = unsafe { ShellExecuteW(NULL_HWND, windows::core::w!("open"), windows::core::w!("https://github.com/Simiely/WindowTinter"), None, None, SW_SHOWNORMAL) };
+                if (r.0 as isize) <= 32 {
+                    self.set_notice(format!("无法打开浏览器（错误码 {}）", r.0 as isize));
+                }
             },
             Action::ResetDefaults => {
                 self.engine.reset_defaults();
@@ -967,14 +1061,27 @@ impl NativeApp {
                     self.show_main();
                 }
                 if let Some(h) = sel {
+                    let before_len = self.engine.targets().len();
                     match self.engine.add_target_from_hwnd(h) {
                         Ok(idx) => {
+                            let added_new = self.engine.targets().len() > before_len;
+                            let bound_now = self.engine.targets().iter().find(|c| c.index == idx).map(|c| c.bound).unwrap_or(false);
                             self.view = View::Main;
                             self.filter = 0;
+                            if !added_new {
+                                // 已在列表中的卡可能被搜索词/筛选隐藏，重置以便用户看到定位结果
+                                self.search_text.clear();
+                                self.search_open = false;
+                            }
                             self.selected = Some(idx);
                             self.expanded = Some(idx);
                             self.expand_dirty = true;
-                            self.set_notice("已添加并绑定目标窗口".into());
+                            self.set_notice(match (added_new, bound_now) {
+                                (true, true) => "已添加并绑定目标窗口".to_string(),
+                                (true, false) => "已添加到列表（暂未找到匹配窗口，将自动重试）".to_string(),
+                                (false, true) => "该目标已在列表中，已确认连接并定位".to_string(),
+                                (false, false) => "该目标已在列表中（暂未连接，将继续自动重试）".to_string(),
+                            });
                         }
                         Err(e) => self.set_notice(e),
                     }
@@ -987,9 +1094,10 @@ impl NativeApp {
     // ── 在线更新 ──
 
     fn start_update_check(&mut self) {
-        if self.downloading {
+        if self.downloading || self.checking_update {
             return;
         }
+        self.checking_update = true;
         self.update_progress = "正在检查最新版本…".to_string();
         self.set_notice("正在后台检查更新…".into());
         let mh = hwnd_val(self.hwnd);
@@ -1026,7 +1134,9 @@ impl NativeApp {
         let msgs: Vec<UpdateMsg> = update_queue().lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default();
         for m in msgs {
             match m {
-                UpdateMsg::Checked(res) => match res {
+                UpdateMsg::Checked(res) => {
+                    self.checking_update = false;
+                    match res {
                     Ok(info) => {
                         if update::is_newer(&info.version, env!("CARGO_PKG_VERSION")) {
                             let v = info.version.clone();
@@ -1041,6 +1151,7 @@ impl NativeApp {
                         self.release = None;
                         self.update_progress = format!("检查更新失败：{}", e);
                     }
+                }
                 },
                 UpdateMsg::Progress(text) => {
                     self.update_progress = text;
@@ -1185,11 +1296,25 @@ impl NativeApp {
                     window::invalidate_rect(hwnd);
                     return LRESULT(0);
                 }
+                let mut tme = TRACKMOUSEEVENT {
+                    cbSize: core::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                    dwFlags: TME_LEAVE,
+                    hwndTrack: hwnd,
+                    dwHoverTime: 0,
+                };
+                unsafe { let _ = TrackMouseEvent(&mut tme); }
                 let changed = self.hover_pos != (x, y);
                 self.hover_pos = (x, y);
                 if let Some((kind, tr)) = self.active_slider {
                     self.apply_slider(kind, &tr, x);
                 } else if changed {
+                    window::invalidate_rect(hwnd);
+                }
+                return LRESULT(0);
+            }
+            WM_MOUSELEAVE => {
+                if self.hover_pos != (-1, -1) {
+                    self.hover_pos = (-1, -1);
                     window::invalidate_rect(hwnd);
                 }
                 return LRESULT(0);

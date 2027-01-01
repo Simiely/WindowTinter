@@ -149,7 +149,11 @@ impl Settings {
         let tmp = path.with_file_name(format!("{fname}.tmp"));
         std::fs::write(&tmp, bytes)?;
         // Windows 下 fs::rename 使用 MOVEFILE_REPLACE_EXISTING 原子覆盖，不先删目标文件，避免断电窗口期丢配置
-        std::fs::rename(&tmp, path)
+        if let Err(e) = std::fs::rename(&tmp, path) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e);
+        }
+        Ok(())
     }
 
     fn migrate_legacy_into(path: &std::path::Path) {
@@ -273,18 +277,27 @@ impl Settings {
         (s, needs_save)
     }
 
-    pub fn save(&self) {
-        self.save_to(&Self::file_path());
+    pub fn save(&self) -> bool {
+        self.save_to(&Self::file_path())
     }
 
-    pub fn save_to(&self, path: &std::path::Path) {
+    /// 返回是否真正落盘成功；失败时记录日志（供引擎向 UI 发出可见告警）
+    pub fn save_to(&self, path: &std::path::Path) -> bool {
         let Ok(json) = serde_json::to_string_pretty(self) else {
-            return;
+            return false;
         };
-        let _ = Self::write_bytes_atomic(path, json.as_bytes());
+        match Self::write_bytes_atomic(path, json.as_bytes()) {
+            Ok(()) => true,
+            Err(e) => {
+                crate::app::diag::log(&format!("settings save failed {}: {}", path.display(), e));
+                false
+            }
+        }
     }
 
-    pub fn apply_start_with_windows(&self) {
+    /// 返回注册表 Run 项是否设置成功
+    pub fn apply_start_with_windows(&self) -> bool {
+        use windows::Win32::Foundation::ERROR_FILE_NOT_FOUND;
         use windows::Win32::System::Registry::*;
         let sub = to_wide(r"Software\Microsoft\Windows\CurrentVersion\Run");
         let mut key = HKEY::default();
@@ -298,13 +311,14 @@ impl Settings {
             )
         };
         if open.is_err() {
-            return;
+            crate::app::diag::log("apply_start_with_windows: RegOpenKeyExW failed");
+            return false;
         }
         let name = to_wide("WindowTinter");
-        if self.start_with_windows {
+        let ok = if self.start_with_windows {
             let exe = current_exe_path();
             let cmd = to_wide(&format!("\"{}\" /startup", exe));
-            let _ = unsafe {
+            unsafe {
                 RegSetValueExW(
                     key,
                     windows::core::PCWSTR(name.as_ptr()),
@@ -312,11 +326,17 @@ impl Settings {
                     REG_SZ,
                     Some(core::slice::from_raw_parts(cmd.as_ptr() as *const u8, cmd.len() * 2)),
                 )
-            };
+            }
+            .is_ok()
         } else {
-            let _ = unsafe { RegDeleteValueW(key, windows::core::PCWSTR(name.as_ptr())) };
+            let res = unsafe { RegDeleteValueW(key, windows::core::PCWSTR(name.as_ptr())) };
+            res == windows::Win32::Foundation::ERROR_SUCCESS || res == ERROR_FILE_NOT_FOUND
+        };
+        if !ok {
+            crate::app::diag::log("apply_start_with_windows: registry write/delete failed");
         }
         let _ = unsafe { RegCloseKey(key) };
+        ok
     }
 }
 
@@ -446,6 +466,23 @@ mod tests {
         assert_eq!(s3.background_alpha, 71);
         assert!(!dir.join("settings.json.tmp").exists(), "no leftover tmp file");
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn save_to_reports_failure_without_silent_drop() {
+        let dir = std::env::temp_dir().join(format!("wt_cfg_fail_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        // 用一个已存在的普通文件冒充父目录，跨权限环境（含管理员）都必然写失败
+        let fake_parent = dir.join("not_a_dir");
+        std::fs::write(&fake_parent, b"x").unwrap();
+        let bad_target = fake_parent.join("settings.json");
+        let s = Settings::default();
+        assert!(!s.save_to(&bad_target), "unwritable parent must return false");
+
+        let good_target = dir.join("settings.json");
+        assert!(s.save_to(&good_target));
+        let _ = std::fs::remove_file(&fake_parent);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

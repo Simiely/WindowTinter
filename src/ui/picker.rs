@@ -439,19 +439,42 @@ fn fill_pixel_rect(
     }
 }
 
+fn is_ignored_shell_class(cls: &str) -> bool {
+    matches!(
+        cls,
+        "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd"
+    )
+}
+
 fn is_ignored(h: HWND) -> bool {
     if !window::is_window_visible(h) || window::is_iconic(h) {
         return true;
     }
+    // 本进程窗口（面板/黑底板/宿主窗/拾取遮罩及未来新增窗口）按 PID 权威排除，不维护易漏的类名硬编码清单
+    if window::is_own_process_window(h) {
+        return true;
+    }
+    // cloaked 窗口（如后台挂起的 UWP 幽灵窗）虽然 IsWindowVisible=true 但屏幕上看不见，不可拾取
+    if crate::win32::dwm::is_cloaked(h) {
+        return true;
+    }
     let cls = window::get_window_class(h);
-    if matches!(
-        cls.as_str(),
-        "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd"
-    ) {
+    if window::is_internal_class(&cls) || is_ignored_shell_class(&cls) {
         return true;
     }
     let ex = window::get_window_ex_style(h);
     (ex & WS_EX_TRANSPARENT_VALUE) != 0
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn ignores_system_shell_classes_only_here() {
+        assert!(super::is_ignored_shell_class("Shell_TrayWnd"));
+        assert!(super::is_ignored_shell_class("Progman"));
+        assert!(!super::is_ignored_shell_class("Notepad"));
+        assert!(!super::is_ignored_shell_class("Chrome_WidgetWin_1"));
+    }
 }
 
 fn now_ms() -> u64 {

@@ -296,3 +296,38 @@ fn effect_engine_end_to_end() {
     let _ = unsafe { PostMessageW(h2, WM_CLOSE, WPARAM(0), LPARAM(0)) };
     let _ = std::fs::remove_file(&cfg);
 }
+
+#[test]
+fn save_failure_emits_rate_limited_status_notice() {
+    use std::sync::{Arc, Mutex};
+    let dir = std::env::temp_dir().join(format!("wt_eng_save_fail_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let fake_parent = dir.join("not_a_dir");
+    std::fs::write(&fake_parent, b"x").unwrap();
+    let cfg = fake_parent.join("settings.json");
+
+    let statuses: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let s2 = statuses.clone();
+    let mut eng = EffectEngine::create(EngineOptions {
+        config_path: Some(cfg.clone()),
+        silent_startup: true,
+        install_win_event: false,
+        start_timers: false,
+        listener: Some(Box::new(move |ev| {
+            if let EngineEvent::Status(msg) = ev {
+                s2.lock().unwrap().push(msg);
+            }
+        })),
+    });
+    assert!(!eng.save_settings(), "save_settings must return false on unwritable dir");
+    assert!(!eng.save_settings(), "still false on immediate retry");
+    let msgs = statuses.lock().unwrap().clone();
+    assert_eq!(msgs.len(), 1, "failure notice should be rate-limited, got {:?}", msgs);
+    assert!(msgs[0].contains("配置写盘失败"), "notice must mention config write failure: {}", msgs[0]);
+    assert!(eng.save_settings() == false);
+
+    eng.shutdown();
+    drop(eng);
+    let _ = std::fs::remove_file(&fake_parent);
+    let _ = std::fs::remove_dir_all(&dir);
+}

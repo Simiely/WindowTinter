@@ -235,7 +235,8 @@ pub fn is_newer(candidate: &str, current: &str) -> bool {
 }
 
 pub fn staging_dir() -> std::path::PathBuf {
-    app_dir().join("update").join("staging")
+    // 下载与解压暂存放系统 TEMP：不污染安装目录，也不被 SoftwareManager 的目录交换/额外文件迁移卷入
+    std::env::temp_dir().join("WindowTinter.Update").join("staging")
 }
 
 pub fn app_dir() -> std::path::PathBuf {
@@ -367,27 +368,20 @@ pub fn hex_sha256(bytes: &[u8]) -> String {
     s
 }
 
-/// 生成替换脚本：等旧进程退出 → 备份 → 复制 → 校验 → 启动新版本；失败回滚
-pub fn write_apply_script(
-    staged_exe: &std::path::Path,
+fn build_apply_script_body(
+    app: &std::path::Path,
+    staged_dir: &std::path::Path,
+    log_path: &std::path::Path,
+    old_pid: u32,
+    expect_size: usize,
+    expect_sha: &str,
     version: &str,
-) -> Result<std::path::PathBuf, String> {
-    let app = app_dir();
-    let root = app.join("update");
-    std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
-    let script = root.join("apply.ps1");
-    let log_path = root.join("update.log");
-    let bytes = std::fs::read(staged_exe).map_err(|e| e.to_string())?;
-    let expect_size = bytes.len();
-    let expect_sha = hex_sha256(&bytes);
-    let old_pid = std::process::id();
-
+) -> String {
     let version_clean: String = version
         .chars()
         .filter(|c| c.is_ascii_alphanumeric() || *c == '.' || *c == '-' || *c == '+')
         .collect();
-    let version = version_clean.as_str();
-    let body = format!(
+    format!(
         r#"$ErrorActionPreference = 'Stop'
 $appDir = '{app}'
 $staged = '{staged}'
@@ -397,6 +391,7 @@ $logPath = '{log_path}'
 $expectSize = {expect_size}
 $expectSha = '{expect_sha}'
 $version = '{version}'
+$tmpTarget = $null
 function Log($m) {{ Add-Content -Path $logPath -Value ("{{0:yyyy-MM-dd HH:mm:ss}}  {{1}}" -f (Get-Date), $m) -Encoding UTF8 }}
 $mutex = New-Object System.Threading.Mutex($false, 'Local\WindowTinter.UpdateApply')
 if (-not $mutex.WaitOne(0)) {{ exit 0 }}
@@ -409,27 +404,70 @@ try {{
   if (Get-Process -Id $oldPid -ErrorAction SilentlyContinue) {{ throw '旧进程未在 30 秒内退出' }}
   $target = Join-Path $appDir $exe
   $backup = Join-Path $appDir 'WindowTinter.exe.bak'
+  # 与 $target 同目录（同卷保证 ReplaceFile 可用），.tmp 后缀命中 SoftwareManager BUILTIN_EXCLUDES 排除规则
+  $tmpTarget = Join-Path $appDir 'WindowTinter.new.tmp'
   $src = Join-Path $staged $exe
+  if (-not (Test-Path $src)) {{ throw 'staged exe missing' }}
+  if (Test-Path $tmpTarget) {{ Remove-Item $tmpTarget -Force }}
+  Copy-Item $src $tmpTarget -Force
+  $item = Get-Item $tmpTarget
+  $sha = (Get-FileHash $tmpTarget -Algorithm SHA256).Hash.ToLowerInvariant()
+  if ($item.Length -ne $expectSize -or $sha -ne $expectSha) {{ throw '替换前临时文件校验失败' }}
   if (Test-Path $backup) {{ Remove-Item $backup -Force }}
-  if (Test-Path $target) {{ Copy-Item $target $backup -Force }}
-  Copy-Item $src $target -Force
-  $item = Get-Item $target
-  $sha = (Get-FileHash $target -Algorithm SHA256).Hash.ToLowerInvariant()
-  if ($item.Length -ne $expectSize -or $sha -ne $expectSha) {{ throw '替换后校验失败' }}
+  if (Test-Path $target) {{
+    [System.IO.File]::Replace($tmpTarget, $target, $backup)
+  }} else {{
+    Move-Item $tmpTarget $target -Force
+  }}
+  $tmpTarget = $null
   Log "applied v$version size=$($item.Length) sha=$sha"
   Start-Process -FilePath $target
 }} catch {{
   Log ("apply failed: " + $_.Exception.Message)
   $target = Join-Path $appDir $exe
   $backup = Join-Path $appDir 'WindowTinter.exe.bak'
-  if ((Test-Path $backup) -and -not (Test-Path $target)) {{ Copy-Item $backup $target -Force }}
+  try {{
+    if (Test-Path $backup) {{ Copy-Item $backup $target -Force }}
+  }} catch {{
+    Log ("rollback failed: " + $_.Exception.Message)
+  }}
+  if (Test-Path $target) {{
+    try {{ Start-Process -FilePath $target }} catch {{ Log ("restart failed: " + $_.Exception.Message) }}
+  }}
 }} finally {{
+  if ($tmpTarget -and (Test-Path $tmpTarget)) {{ Remove-Item $tmpTarget -Force -ErrorAction SilentlyContinue }}
   $mutex.ReleaseMutex()
 }}
 "#,
         app = ps_quote(&app.display().to_string()),
-        staged = ps_quote(&staged_exe.parent().unwrap_or(staged_exe).display().to_string()),
+        staged = ps_quote(&staged_dir.display().to_string()),
         log_path = ps_quote(&log_path.display().to_string()),
+        version = version_clean,
+    )
+}
+
+/// 生成替换脚本：等旧进程退出 → 同目录临时文件先校验 → ReplaceFile 单次原子替换（自动备份）→ 启动；失败强制从备份回滚
+pub fn write_apply_script(
+    staged_exe: &std::path::Path,
+    version: &str,
+) -> Result<std::path::PathBuf, String> {
+    let app = app_dir();
+    let root = std::env::temp_dir().join("WindowTinter.Update");
+    std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
+    let script = root.join("apply.ps1");
+    let log_path = root.join("update.log");
+    let bytes = std::fs::read(staged_exe).map_err(|e| e.to_string())?;
+    let expect_size = bytes.len();
+    let expect_sha = hex_sha256(&bytes);
+    let old_pid = std::process::id();
+    let body = build_apply_script_body(
+        &app,
+        staged_exe.parent().unwrap_or(staged_exe),
+        &log_path,
+        old_pid,
+        expect_size,
+        &expect_sha,
+        version,
     );
     let mut out_bytes = vec![0xEF, 0xBB, 0xBF]; // UTF-8 BOM，确保含中文路径时 PS5.1 正确解析
     out_bytes.extend_from_slice(body.as_bytes());
@@ -485,5 +523,120 @@ mod tests {
         let legacy = r#"{"version":"8.0.1","assets":[{"url":"https://example.com/b.zip"}]}"#;
         let info = parse_manifest(legacy).unwrap();
         assert_eq!(info.windows.unwrap().url, "https://example.com/b.zip");
+    }
+
+    #[test]
+    fn apply_script_verifies_before_swap_and_always_rolls_back() {
+        let body = build_apply_script_body(
+            std::path::Path::new(r"C:\App"),
+            std::path::Path::new(r"C:\App\update\staging"),
+            std::path::Path::new(r"C:\App\update\update.log"),
+            1234,
+            999,
+            "deadbeef",
+            "8.1.4",
+        );
+        // 先复制到 $tmpTarget 校验通过后才 ReplaceFile 原子替换 $target
+        assert!(body.contains("Copy-Item $src $tmpTarget -Force"));
+        assert!(body.contains("WindowTinter.new.tmp"));
+        let pos_verify = body.find("替换前临时文件校验失败").unwrap();
+        let pos_swap = body.find("[System.IO.File]::Replace($tmpTarget, $target, $backup)").unwrap();
+        assert!(pos_verify < pos_swap);
+        // catch 分支绝不再要求 $target 不存在才回滚，只要备份存在就强制覆盖
+        assert!(!body.contains("-and -not (Test-Path $target)"));
+        assert!(body.contains("if (Test-Path $backup) { Copy-Item $backup $target -Force }"));
+        assert!(body.contains("$version = '8.1.4'"));
+    }
+
+    #[test]
+    fn apply_script_version_sanitized() {
+        let body = build_apply_script_body(
+            std::path::Path::new(r"C:\App"),
+            std::path::Path::new(r"C:\s"),
+            std::path::Path::new(r"C:\l.log"),
+            1,
+            1,
+            "ab",
+            "8.1.4'; evil() #",
+        );
+        assert!(body.contains("$version = '8.1.4evil'"));
+    }
+
+    /// 真实调用 Windows 脚本宿主做 3 种故障注入：A 校验失败不动原文件；B $target 已存在残缺内容时强制回滚；C 正常替换成功
+    #[test]
+    fn apply_script_fault_injection_real_host() {
+        let base = std::env::temp_dir().join(format!("wt_upd_fi_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let sys32 = std::env::var("SystemRoot").unwrap() + r"\System32";
+        // 用运行后立即退出的命令行小工具副本充当原/新程序，避免 Start-Process 留下驻留窗口
+        let orig_bytes = std::fs::read(format!(r"{}\whoami.exe", sys32)).unwrap();
+        let new_bytes = std::fs::read(format!(r"{}\hostname.exe", sys32)).unwrap();
+
+        for mode in ["A_bad_sha", "B_partial_target", "C_happy"] {
+            let app = base.join(mode).join("app");
+            let staged = base.join(mode).join("staged");
+            std::fs::create_dir_all(&app).unwrap();
+            std::fs::create_dir_all(&staged).unwrap();
+            std::fs::write(app.join("WindowTinter.exe"), &orig_bytes).unwrap();
+            std::fs::write(staged.join("WindowTinter.exe"), &new_bytes).unwrap();
+            let log_path = app.join("update.log");
+
+            let zero_sha = "0".repeat(64);
+            let good_sha = hex_sha256(&new_bytes);
+            let mut body = build_apply_script_body(
+                &app,
+                &staged,
+                &log_path,
+                999999, // 不存在的旧 PID，立即跳过等待
+                new_bytes.len(),
+                if mode == "A_bad_sha" { &zero_sha } else { &good_sha },
+                "8.1.4",
+            );
+            if mode == "B_partial_target" {
+                // 注入「原子替换已完成但后续步骤抛错、$target 存在但已损坏」的故障，验证 catch 强制从 .bak 覆盖回滚
+                body = body.replace("Log \"applied v$version size=$($item.Length) sha=$sha\"",
+                    "Set-Content -Path $target -Value 'PARTIAL_CORRUPT' -Force\n  throw 'injected partial failure'\n  Log \"applied v$version size=$($item.Length) sha=$sha\"");
+                assert!(body.contains("injected partial failure"));
+            }
+            let script_path = app.join("apply.ps1");
+            let mut out = vec![0xEF, 0xBB, 0xBF];
+            out.extend_from_slice(body.as_bytes());
+            std::fs::write(&script_path, out).unwrap();
+
+            let status = std::process::Command::new("powershell.exe")
+                .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
+                .arg(&script_path)
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .expect("run script host");
+            assert!(status.success(), "script host exit non-zero for {}", mode);
+            std::thread::sleep(std::time::Duration::from_millis(800));
+
+            let final_bytes = std::fs::read(app.join("WindowTinter.exe")).unwrap();
+            let expect_new = mode == "C_happy";
+            assert_eq!(
+                final_bytes == new_bytes,
+                expect_new,
+                "mode={} target content mismatch (should_be_new={})",
+                mode, expect_new
+            );
+            assert_eq!(final_bytes == orig_bytes, !expect_new, "mode={} rollback must restore exact original", mode);
+
+            // 不残留临时替换文件（.new.tmp 必须已清理）
+            let tmp_path = app.join("WindowTinter.new.tmp");
+            assert!(!tmp_path.exists(), "mode={} leftover WindowTinter.new.tmp", tmp_path.display());
+
+            if mode == "C_happy" {
+                // 证明 ReplaceFile 备份的就是替换前的旧 exe
+                let bak_bytes = std::fs::read(app.join("WindowTinter.exe.bak")).unwrap();
+                assert_eq!(bak_bytes, orig_bytes, "ReplaceFile backup must be the original exe");
+            } else {
+                assert!(!app.join("WindowTinter.exe.bak").exists() && mode == "A_bad_sha"
+                    || app.join("WindowTinter.exe.bak").exists() && mode == "B_partial_target");
+            }
+        }
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

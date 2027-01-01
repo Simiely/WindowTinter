@@ -358,3 +358,39 @@ pub fn show_window(h: HWND, cmd: SHOW_WINDOW_CMD) {
 pub fn is_window_visible_pub(h: HWND) -> bool {
     is_window_visible(h)
 }
+
+/// 本进程创建的窗口（面板、黑底板、宿主消息窗、拾取遮罩等，含未来新增窗口）的权威判据
+pub fn is_own_process_window(h: HWND) -> bool {
+    if h == NULL_HWND || !super::is_window(h) {
+        return false;
+    }
+    let mut pid = 0u32;
+    unsafe { GetWindowThreadProcessId(h, Some(&mut pid)) };
+    pid != 0 && pid == unsafe { windows::Win32::System::Threading::GetCurrentProcessId() }
+}
+
+/// 暗幕自有窗口类前缀（用于跨同名进程场景的兜底过滤；本进程窗口请优先用 is_own_process_window）
+pub fn is_internal_class(cls: &str) -> bool {
+    cls.starts_with("WindowTinter.")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn own_process_window_and_class_prefix() {
+        unsafe extern "system" fn tproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+            def_window_proc(h, m, w, l)
+        }
+        let hinst = get_module_handle();
+        assert!(register_class("WindowTinter.OwnTestClass", tproc, hinst));
+        let h = create_window(WINDOW_EX_STYLE(0), "WindowTinter.OwnTestClass", "t", WS_POPUP, 0, 0, 10, 10, hinst);
+        assert_ne!(h, NULL_HWND);
+        assert!(is_own_process_window(h));
+        assert!(is_internal_class("WindowTinter.OwnTestClass"));
+        assert!(!is_internal_class("Notepad"));
+        unsafe { let _ = DestroyWindow(h); };
+        assert!(!is_own_process_window(h));
+    }
+}

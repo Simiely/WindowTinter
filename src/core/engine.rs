@@ -154,6 +154,7 @@ pub struct EffectEngine {
     silent_startup: bool,
     listener: Option<Box<dyn FnMut(EngineEvent) + 'static>>,
     shutdown_done: bool,
+    last_save_fail_notice_ms: u64,
 }
 
 // ─────────────────────────── 宿主消息窗口 ───────────────────────────
@@ -185,7 +186,11 @@ unsafe extern "system" fn host_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lp
                 let results = eng.snapshot_worker.drain_results();
                 for r in results {
                     if let Some(img) = r.image {
-                        eng.emit(EngineEvent::Thumbnail { hwnd: r.hwnd, image: img });
+                        // 截图期间窗口可能已销毁/解绑，投递前校验句柄仍绑定在当前目标上，避免把旧图投给回收后的句柄
+                        let h = hwnd_from_val(r.hwnd);
+                        if eng.find_index_by_hwnd(h).is_some() && crate::win32::is_window(h) {
+                            eng.emit(EngineEvent::Thumbnail { hwnd: r.hwnd, image: img });
+                        }
                     }
                 }
                 LRESULT(0)
@@ -317,6 +322,7 @@ impl EffectEngine {
             silent_startup: opts.silent_startup,
             listener: opts.listener,
             shutdown_done: false,
+            last_save_fail_notice_ms: 0,
         });
 
         // 先为每张配置卡建占位 entry，回调用稳定 id（移动 host 无关，只捕获 host 数值）
@@ -479,8 +485,18 @@ impl EffectEngine {
 
     // ── 配置与目标操作（供 UI 调用）──
 
-    pub fn save_settings(&self) {
-        self.settings.save_to(&self.settings_path);
+    pub fn save_settings(&mut self) -> bool {
+        if self.settings.save_to(&self.settings_path) {
+            return true;
+        }
+        let now = crate::core::target_entry::now_ms();
+        if self.last_save_fail_notice_ms == 0 || now.saturating_sub(self.last_save_fail_notice_ms) >= 8000 {
+            self.last_save_fail_notice_ms = now;
+            self.emit(EngineEvent::Status(
+                "配置写盘失败：目录无写权限或被占用，重启后还原".to_string(),
+            ));
+        }
+        false
     }
 
     pub fn config_path(&self) -> &std::path::Path {
@@ -499,6 +515,28 @@ impl EffectEngine {
             self.emit(EngineEvent::TargetsChanged);
         }
         n
+    }
+
+    /// 单卡「立即重连」：只针对索引 idx；已绑定则刷新对齐并抓图，未绑定则立即尝试匹配绑定
+    pub fn rebind_index_now(&mut self, idx: usize) -> Option<bool> {
+        if idx >= self.settings.targets.len() {
+            return None;
+        }
+        let cur_h = self.entries[idx].tracker.target_handle;
+        let bound = cur_h != NULL_HWND && crate::win32::is_window(cur_h);
+        if bound {
+            self.entries[idx].tracker.refresh_now();
+            self.apply_index(idx);
+            self.queue_snapshot(idx);
+            self.emit(EngineEvent::TargetsChanged);
+            return Some(true);
+        }
+        let ok = self.try_bind_index(idx);
+        if ok {
+            self.apply_index(idx);
+            self.emit(EngineEvent::TargetsChanged);
+        }
+        Some(ok)
     }
 
     pub fn set_global_enabled(&mut self, enabled: bool) {
@@ -559,14 +597,20 @@ impl EffectEngine {
         self.emit(EngineEvent::TargetsChanged);
     }
 
-    pub fn set_start_with_windows(&mut self, enabled: bool) {
+    pub fn set_start_with_windows(&mut self, enabled: bool) -> bool {
         if self.settings.start_with_windows == enabled {
-            return;
+            return true;
         }
         self.settings.start_with_windows = enabled;
-        self.settings.apply_start_with_windows();
-        self.save_settings();
+        if !self.settings.apply_start_with_windows() {
+            self.settings.start_with_windows = !enabled;
+            self.emit(EngineEvent::Status("开机自启设置失败：无法写入系统注册表 Run 项".into()));
+            self.emit(EngineEvent::TargetsChanged);
+            return false;
+        }
+        let saved = self.save_settings();
         self.emit(EngineEvent::TargetsChanged);
+        saved
     }
 
     pub fn set_minimize_to_tray(&mut self, enabled: bool) {
@@ -672,7 +716,7 @@ impl EffectEngine {
         self.settings.background_alpha = 50;
         self.settings.corner_radius = 14;
         self.settings.backdrop_black_plate = true;
-        self.settings.save_to(&self.settings_path);
+        self.save_settings();
         for i in 0..self.entries.len() {
             self.entries[i].plate.corner_radius = self.effective_corner(i);
             self.apply_index(i);
@@ -682,7 +726,7 @@ impl EffectEngine {
 
     pub fn set_alias(&mut self, idx: usize, alias: &str) {
         if let Some(t) = self.settings.targets.get_mut(idx) {
-            t.alias = alias.trim().to_string();
+            t.alias = alias.trim().chars().take(60).collect();
             self.save_settings();
             self.emit(EngineEvent::TargetsChanged);
         }
@@ -706,6 +750,14 @@ impl EffectEngine {
             return Err("目标窗口句柄无效".into());
         }
         let (proc_name, title, class) = target_identity(h);
+        // 拾取器 UI 层已按 PID 广排除本进程窗口；引擎 API 层只精确拒绝暗幕自身的界面/底板类窗口，
+        // 以便测试宿主或辅助工具创建的同进程自定义窗口仍能按句柄正常绑定
+        if matches!(
+            class.as_str(),
+            "WindowTinter.BlackPlate" | "WindowTinter.NativePanel" | "WindowTinter.CoreHost" | "WindowTinter.Picker"
+        ) {
+            return Err("不能绑定暗幕自身的窗口（面板/黑底板/拾取遮罩）".into());
+        }
         if proc_name.trim().is_empty() {
             return Err("无法识别窗口所属进程（可能受保护或权限不足）".into());
         }
@@ -714,6 +766,14 @@ impl EffectEngine {
         info.corner_radius = self.settings.corner_radius;
 
         if let Some(existing) = self.settings.targets.iter().position(|t| t.same_identity(&info)) {
+            if !self.settings.targets[existing].enabled {
+                self.settings.targets[existing].enabled = true;
+            }
+            self.save_settings();
+            self.try_bind_index(existing);
+            self.apply_index(existing);
+            self.queue_snapshot(existing);
+            self.emit(EngineEvent::TargetsChanged);
             return Ok(existing);
         }
 
@@ -724,7 +784,7 @@ impl EffectEngine {
         self.entries.push(make_entry_with_callback(self.host_hwnd, id, info, corner));
         self.entry_ids.push(id);
         let idx = self.settings.targets.len() - 1;
-        self.settings.save_to(&self.settings_path);
+        self.save_settings();
 
         self.try_bind_index(idx);
         self.queue_snapshot(idx);
@@ -795,7 +855,7 @@ impl EffectEngine {
             return;
         }
         self.shutdown_done = true;
-        self.settings.save_to(&self.settings_path);
+        let _ = self.save_settings();
 
         if let Some(hook) = self.win_event_hook.take() {
             uninstall_hook(hook);

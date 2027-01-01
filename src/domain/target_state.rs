@@ -38,8 +38,9 @@ impl TargetState {
     ) -> Self {
         let effect_on = globally_enabled && card_enabled && visible && !minimize_suppressed;
         let plate_visible = effect_on && backdrop_enabled && !cloaked && rect_valid;
+        // 压暗只降不升：目标原本 alpha 已低于压暗结果（或压暗为 0）时回到原透明度 restore_alpha
         let alpha = if effect_on {
-            alpha_from_dim_percent(dim_percent)
+            alpha_from_dim_percent(dim_percent).min(restore_alpha)
         } else {
             restore_alpha
         };

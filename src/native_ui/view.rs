@@ -290,13 +290,20 @@ impl NativeApp {
         let dot_cy = gs_top + self.render.px(20);
         self.render.fill_circle(gs_r.left + self.render.px(18), dot_cy, self.render.px_f(3.5), if summary.globally_enabled { t::GREEN } else { t::AMBER }, 1.0);
 
-        // Alt + D 徽章
-        let kbd_w = self.render.measure("Alt + D", TextStyle::SMALL) + self.render.px(12);
+        // Alt + D 徽章（热键注册失败时琥珀色警示，不谎称可用）
+        let kbd_label = if self.hotkey_registered { "Alt + D" } else { "Alt+D 冲突" };
+        let kbd_w = self.render.measure(kbd_label, TextStyle::SMALL) + self.render.px(12);
         let kbd_r = rect(gs_r.right - self.render.px(13) - kbd_w, gs_top + self.render.px(10), gs_r.right - self.render.px(13), gs_top + self.render.px(29));
         let pr_5 = self.render.px(5);
-        self.render.fill_round(kbd_r, pr_5 as f32, t::INSET, 1.0);
-        self.render.stroke_round(kbd_r, pr_5 as f32, t::LINE_SOFT, 1, 1.0);
-        self.render.text(kbd_r, "Alt + D", TextStyle::SMALL, t::TEXT3, HAlign::Center);
+        if self.hotkey_registered {
+            self.render.fill_round(kbd_r, pr_5 as f32, t::INSET, 1.0);
+            self.render.stroke_round(kbd_r, pr_5 as f32, t::LINE_SOFT, 1, 1.0);
+            self.render.text(kbd_r, kbd_label, TextStyle::SMALL, t::TEXT3, HAlign::Center);
+        } else {
+            self.render.fill_round(kbd_r, pr_5 as f32, t::AMBER_SOFT, 1.0);
+            self.render.stroke_round(kbd_r, pr_5 as f32, t::AMBER, 1, 1.0);
+            self.render.text(kbd_r, kbd_label, TextStyle::SMALL, t::AMBER, HAlign::Center);
+        }
 
         let gs_label = if summary.globally_enabled {
             if summary.active_cards > 0 { format!("{} 个目标正在压暗", summary.active_cards) } else { "已开启 · 暂无生效中的窗口".to_string() }
