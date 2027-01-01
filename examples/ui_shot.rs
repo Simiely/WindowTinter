@@ -8,7 +8,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use window_tinter::core::engine::{EffectEngine, EngineEvent, EngineOptions};
 use window_tinter::core::snapshot::SnapshotImage;
 use window_tinter::native_ui::render::RenderContext;
-use window_tinter::native_ui::state::{NativeApp, View};
+use window_tinter::native_ui::state::{NativeApp, View, DEF_H_DIP};
 
 static THUMBS: Mutex<Vec<(isize, SnapshotImage)>> = Mutex::new(Vec::new());
 
@@ -165,7 +165,7 @@ fn main() {
         };
 
         let w = app.render.px(window_tinter::native_ui::state::PANEL_W_DIP);
-        let h = app.render.px(720);
+        let h = app.render.px(DEF_H_DIP);
         assert!(app.render.resize_surface(w, h, dpi));
         app.engine.request_snapshots();
 

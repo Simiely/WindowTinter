@@ -5,7 +5,7 @@ use windows::Win32::Foundation::{HANDLE, HWND};
 use window_tinter::core::engine::{EffectEngine, EngineOptions};
 use window_tinter::domain::target_info::TargetInfo;
 use window_tinter::native_ui::render::RenderContext;
-use window_tinter::native_ui::state::{EditField, NativeApp, View, PANEL_W_DIP};
+use window_tinter::native_ui::state::{EditField, NativeApp, View, PANEL_W_DIP, DEF_H_DIP};
 
 fn main() {
     let out_dir = std::env::args().nth(1).map(PathBuf::from).expect("out dir arg");
@@ -84,7 +84,7 @@ fn main() {
         };
 
         let w = app.render.px(PANEL_W_DIP);
-        let h = app.render.px(720);
+        let h = app.render.px(DEF_H_DIP);
         assert!(app.render.resize_surface(w, h, dpi));
         app.set_notice("黑底板已恢复与全局同步".to_string());
         app.draw();

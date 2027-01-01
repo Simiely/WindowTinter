@@ -213,12 +213,20 @@ fn effect_engine_end_to_end() {
     engine.pump_for(Duration::from_millis(50));
     assert_eq!(layered_alpha(h1).1, 127);
 
-    // 5. 最小化抑制：最小化后底板立即隐藏、还原后恢复效果
+    // 5. 最小化抑制：最小化后底板隐藏、还原后恢复效果。
+    // 注意：测试目标窗口与引擎同属一个进程，被钩子的 WINEVENT_SKIPOWNPROCESS 跳过，
+    // 只能靠 500ms 周期 Ticker 兜底收敛，因此这里按条件轮询（上限 1500ms）而非固定短 sleep。
     let _ = unsafe { ShowWindow(h1, SW_MINIMIZE) };
-    engine.pump_for(Duration::from_millis(200));
+    let min_deadline = std::time::Instant::now() + Duration::from_millis(1500);
+    while std::time::Instant::now() < min_deadline && unsafe { IsWindowVisible(plate_hwnd).as_bool() } {
+        engine.pump_for(Duration::from_millis(30));
+    }
     assert!(!unsafe { IsWindowVisible(plate_hwnd).as_bool() }, "plate hidden while minimized");
     let _ = unsafe { ShowWindow(h1, SW_RESTORE) };
-    engine.pump_for(Duration::from_millis(700));
+    let restore_deadline = std::time::Instant::now() + Duration::from_millis(1500);
+    while std::time::Instant::now() < restore_deadline && layered_alpha(h1).1 != 127 {
+        engine.pump_for(Duration::from_millis(30));
+    }
     assert_eq!(layered_alpha(h1).1, 127, "alpha should recover after restore from minimize");
 
     // 6. 原本就是 LAYERED 且 alpha=200 的目标：停用/解绑后还原 200，且保留 LAYERED 位

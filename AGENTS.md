@@ -1,6 +1,6 @@
 # AGENTS.md — 暗幕 WindowTinter（Rust 版）维护基线
 
-> **当前基线**：`v8.1.6`（纯 Rust Win32 + Direct2D/DirectWrite 自绘单文件版）。版本号唯一来源 `Cargo.toml` 的 `package.version`（PE 资源版本由 `build.rs` 生成）。原 C#/WPF 版本冻结在 GitHub 分支 `legacy-wpf`，不再维护。
+> **当前基线**：`v8.1.7`（纯 Rust Win32 + Direct2D/DirectWrite 自绘单文件版）。版本号唯一来源 `Cargo.toml` 的 `package.version`（PE 资源版本由 `build.rs` 生成）。原 C#/WPF 版本冻结在 GitHub 分支 `legacy-wpf`，不再维护。
 > **关键坑速查（详细证据见 `docs/09-pitfalls.md`）**：
 > 1. **分层窗口两范式不可混还原（P-14）**：对纯 `UpdateLayeredWindow` 窗口调用 `SetLayeredWindowAttributes` 会锁死其后续 ULW 绘制（微软官方明确说明）。所有恢复原亮度/还原状态必须走 `effect_applier::restore_layered_state_only` 统一入口：纯 ULW 窗口清除重设 `WS_EX_LAYERED` 解锁，绝不调 `SetLayeredWindowAttributes` 收尾。新增「恢复原透明度」代码禁止绕过该入口直接调 `set_target_alpha(255)`。
 > 2. **更新替换必须同卷原子替换（P-01/P-15）**：禁止直接 `Copy-Item` 覆盖正式 exe 再校验。必须先用同目录 `WindowTinter.new.tmp`（与目标同卷，且 `.tmp` 后缀命中 SoftwareManager `BUILTIN_EXCLUDES`）校验哈希，再 `[System.IO.File]::Replace` 原子替换并保留 `WindowTinter.exe.bak` 备份，回滚不判断 `$target` 是否存在。脚本/staging/日志放 `%TEMP%\WindowTinter.Update`，不放安装目录 `update/`。注意本机安装目录在 D: 盘、TEMP 在 C: 盘，跨卷不可 `ReplaceFile`。
@@ -11,7 +11,8 @@
 > 7. **关闭消息分流（P-17）**：`Alt+F4` 走 `WM_SYSCOMMAND(SC_CLOSE)` → `request_close()`（保留最小化到托盘）；外部 `WM_CLOSE`（普通 `taskkill` 等）与 `WM_ENDSESSION` 必须 `quit_now()` 完整还原退出；`WM_QUERYENDSESSION` 立即返回 TRUE。严禁把外部 `WM_CLOSE` 再藏回托盘导致被超时强杀。
 > 8. **强杀残留自愈（P-18）**：压暗前在目标窗口 `SetPropW("WindowTinter.DimGuard.v1")` 记录原 LWA 快照（纯整数编码），统一恢复入口 `restore_layered_state_only` 负责 `RemovePropW` 清标；`capture_original_state` 遇到残留标先按快照还原真原状态再捕获。切勿绕过恢复入口直接改 alpha。
 > 9. **光标与 Win10 圆角（P-19/P-21）**：类光标默认 `IDC_ARROW`（非 NULL）；自定义 `WM_MOUSEMOVE` 不走 DefWindowProc，必须配合 `WM_SETCURSOR` 与释放捕获重置光标；Win10 `SetWindowRgn` 回退靠 `WM_SIZE` 按新尺寸/DPI 重算。
-> 10. **默认宽度 376 与刷新按钮（P-23）**：默认宽度常量为 `PANEL_W_DIP = 376`；图标类自绘优先用 `RenderContext::draw_refresh_glyph` 这类 D2D 路径几何（贝塞尔圆弧+圆角描边），禁用整数折线拼接箭头。手动刷新统一走 `engine.manual_refresh()`（重连未绑定目标+同步几何+强制高清抓图），提示文案须用返回的真实统计；改 `request_snapshots`/`SnapshotWorker` 时不得让用户主动刷新被在途去重或冷却静默吞掉。
+> 10. **默认尺寸 360×600 与刷新按钮（P-23）**：默认尺寸常量为 `PANEL_W_DIP = 360`、`DEF_H_DIP = 600`（最小 360×500；已保存用户尺寸优先于默认值）；图标类自绘优先用 `RenderContext::draw_refresh_glyph` 这类 D2D 路径几何（贝塞尔圆弧+圆角描边），禁用整数折线拼接箭头。手动刷新统一走 `engine.manual_refresh()`（重连未绑定目标+同步几何+强制高清抓图），提示文案须用返回的真实统计；改 `request_snapshots`/`SnapshotWorker` 时不得让用户主动刷新被在途去重或冷却静默吞掉。
+> 11. **同进程测试目标收不到 WinEvent（P-24）**：引擎 WinEvent 钩子带 `WINEVENT_SKIPOWNPROCESS`，测试进程自建的测试目标不会触发最小化/位置回调，只能靠 500ms `Ticker` 兜底收敛；涉及最小化/还原的集成测试断言必须按条件轮询（上限 ≥1000ms）而不是固定泵 200ms。
 
 ## 构建与测试
 - 离线环境前缀：`RUSTUP_HOME=C:/Users/wandou/.rustup`、`CARGO_HOME=C:/Users/wandou/.cargo`、`PATH` 加入 `/c/Users/wandou/.cargo/bin`，命令加 `--offline`。

@@ -189,4 +189,11 @@
   - `RenderContext::draw_refresh_glyph` 用三次贝塞尔精确拟合 Lucide `refresh-cw` 的两段圆弧与弯头折线，`ID2D1StrokeStyle` 设 `ROUND` 端点与连接、笔画宽随图标框和 DPI 同比缩放；支持绕圆心旋转矩阵角（650ms 缓动，`TIMER_REFRESH_ANIM` 33ms 驱动）。
   - `engine.manual_refresh()`：清失效句柄 → 立即对所有未连接目标 `try_bind_index`（不受 `settings.enabled` 阻断连接与预览，`apply_index` 自身尊重全局开关不偷压暗）→ 刷新几何与效果对齐 → `snapshot_worker.request_fresh` 抓 136×80 缩略图。`SnapshotWorker` 新增 `dirty_after_current` 补抓集合（在途任务完成后自动补抓最新帧）与手动刷新绕过冷却；`capture` 跳过最小化窗口并启用 `HALFTONE` 缩放。
   - `try_bind_index` 补齐 `idx >= self.entries.len()` 越界保护（在离屏预览工具直接改配置列表时实测触发过一次 panic 并顺手根除）。
-- **测试与验证**：新增单测 `default_panel_width_is_376_dip_and_fits_toolbar`；集成测试 `manual_refresh_binds_unbound_even_when_global_paused_and_delivers_thumbs` 在 `start_timers:false` + 全局暂停下验证手动重连、不偷压暗目标、缩略图真实到达。全量 `cargo test --offline` 40/40 通过。`ui_shot` 离屏渲染 96/144 DPI 的常态、悬停、旋转中三态与 `dpi_render_check` 96/120/144 DPI（376/470/564 DIP 像素宽）均通过并人工看图复核。
+- **测试与验证**：新增单测 `default_panel_width_is_376_dip_and_fits_toolbar`（v8.1.7 起改为 `default_panel_size_is_360x600_dip_and_fits_toolbar`）；集成测试 `manual_refresh_binds_unbound_even_when_global_paused_and_delivers_thumbs` 在 `start_timers:false` + 全局暂停下验证手动重连、不偷压暗目标、缩略图真实到达。全量 `cargo test --offline` 40/40 通过。`ui_shot` 离屏渲染 96/144 DPI 的常态、悬停、旋转中三态与 `dpi_render_check` 96/120/144 DPI 均通过并人工看图复核。
+- **后续尺寸调整（v8.1.7）**：用户最终走查后决定默认尺寸改为 **宽 360 × 高 600 DIP**（`PANEL_W_DIP = 360`、`DEF_H_DIP = 600`），覆盖本条目的 376 默认宽；刷新按钮保持本条目的方案 A + 双弧双弯头 + 10px 圆角不变。
+
+## P-24 同进程集成测试最小化断言偶发失败（WinEvent 跳过自身进程 + 200ms 赌 500ms tick 相位）
+- **状态**：verified（v8.1.7）
+- **现象与证据**：`effect_engine_end_to_end` 在 `ShowWindow(h1, SW_MINIMIZE)` 后固定 `pump_for(200ms)` 断言 `!IsWindowVisible(plate_hwnd)`，并行全量测试约一半概率失败，单线程或连续重跑又能通过。根因有两层：1) `win32/events.rs` 安装 WinEvent 钩子用 `WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS`，而测试目标 `h1` 由测试进程内的 host 线程创建（同进程），最小化/位置 WinEvent 全被系统过滤，永远走不到 `EVT_MINIMIZE_START` 的即时隐藏；2) 兜底路径是 500ms `Ticker` 投递 `WM_APP_TICK` → `tick_now`（`engine.rs` 中对账 `applied.effect_on != expected_on`），而测试只泵 200ms（<500ms），是否隐藏取决于 200ms 是否恰好覆盖一次 tick 相位。还原后断言原先等 700ms（>500ms）所以从不失败，反证了这一机制。
+- **结论与原则**：这不是生产引擎缺陷——外部进程目标的 WinEvent 正常送达（最小化即时 `hide_plate` + 16ms `TIMER_WIN_EVENT_FLUSH` 对账），500ms Ticker 只是兜底对账。不要为了迁就测试去改生产钩子的进程过滤策略（否则自家窗口会被高频位置事件灌入）。
+- **解决**：测试改为带 1500ms 截止时间的条件轮询（最小化隐藏/还原 alpha=127 满足条件即提前结束），既消除相位随机性又保留真实行为断言。修复后连续 4 轮全量并行 `cargo test --offline` 40/40 通过。
