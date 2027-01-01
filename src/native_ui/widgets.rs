@@ -81,13 +81,35 @@ pub fn switch_pill_row(ctx: &mut RenderContext, r: Rect, on: bool) {
     switch(ctx, sr, on, false);
 }
 
+/// 面板左上角 Logo：与 app.ico（方案 A2 钢灰蓝弯月星夜）同一几何比例缩放绘制
 pub fn icon_moon_logo(ctx: &mut RenderContext, r: Rect) {
-    ctx.fill_round(r, (r.width() as f32) * 0.3, t::ACCENT, 1.0);
+    use super::render::rgb;
+    let w = r.width() as f32;
     let cx = r.left + r.width() / 2;
     let cy = r.top + r.height() / 2;
-    let rad = (r.width() as f32) * 0.29;
-    ctx.fill_circle(cx, cy, rad, t::WHITE, 1.0);
-    ctx.fill_circle(cx + (rad * 0.55) as i32, cy - (rad * 0.35) as i32, rad * 0.88, t::ACCENT, 1.0);
+    let border_col = rgb(0x5F, 0x76, 0x99);
+    let inner_bg = rgb(0x1D, 0x24, 0x30);
+    let moon_white = rgb(0xF6, 0xF8, 0xFC);
+    let dot_col = rgb(0x81, 0x98, 0xBC);
+
+    ctx.fill_round(r, w * (31.0 / 242.0), border_col, 1.0);
+    let inset = (w * (6.0 / 242.0)).round() as i32;
+    let inner = Rect { left: r.left + inset, top: r.top + inset, right: r.right - inset, bottom: r.bottom - inset };
+    ctx.fill_round(inner, w * (26.0 / 230.0), inner_bg, 1.0);
+
+    // 弯月（外圆 - 右上内圆裁切，比例对应 242x242 内框）
+    let mx = (cx as f32 - w * (4.0 / 242.0)).round() as i32;
+    let my = (cy as f32 + w * (4.0 / 242.0)).round() as i32;
+    let outer_r = w * (68.0 / 242.0);
+    ctx.fill_circle(mx, my, outer_r, moon_white, 1.0);
+    let cut_x = (cx as f32 + w * (18.0 / 242.0)).round() as i32;
+    let cut_y = (cy as f32 - w * (18.0 / 242.0)).round() as i32;
+    ctx.fill_circle(cut_x, cut_y, w * (61.0 / 242.0), inner_bg, 1.0);
+
+    // 右上小光点
+    let dot_x = (cx as f32 + w * (44.0 / 242.0)).round() as i32;
+    let dot_y = (cy as f32 - w * (46.0 / 242.0)).round() as i32;
+    ctx.fill_circle(dot_x, dot_y, (w * (12.5 / 242.0)).max(1.5), dot_col, 1.0);
 }
 
 pub fn icon_crosshair(ctx: &mut RenderContext, cx: i32, cy: i32, r: i32, color: u32) {
