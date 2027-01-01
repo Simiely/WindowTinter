@@ -392,6 +392,7 @@ $expectSize = {expect_size}
 $expectSha = '{expect_sha}'
 $version = '{version}'
 $tmpTarget = $null
+$swapped = $false
 function Log($m) {{ Add-Content -Path $logPath -Value ("{{0:yyyy-MM-dd HH:mm:ss}}  {{1}}" -f (Get-Date), $m) -Encoding UTF8 }}
 $mutex = New-Object System.Threading.Mutex($false, 'Local\WindowTinter.UpdateApply')
 if (-not $mutex.WaitOne(0)) {{ exit 0 }}
@@ -419,6 +420,8 @@ try {{
   }} else {{
     Move-Item $tmpTarget $target -Force
   }}
+  # 只有本次替换已真正发生才置位，后续 catch 只允许从本次新建的 .bak 回滚
+  $swapped = $true
   $tmpTarget = $null
   Log "applied v$version size=$($item.Length) sha=$sha"
   Start-Process -FilePath $target
@@ -427,11 +430,11 @@ try {{
   $target = Join-Path $appDir $exe
   $backup = Join-Path $appDir 'WindowTinter.exe.bak'
   try {{
-    if (Test-Path $backup) {{ Copy-Item $backup $target -Force }}
+    if ($swapped -and (Test-Path $backup)) {{ Copy-Item $backup $target -Force }}
   }} catch {{
     Log ("rollback failed: " + $_.Exception.Message)
   }}
-  if (Test-Path $target) {{
+  if ((Test-Path $target) -and -not (Get-Process -Id $oldPid -ErrorAction SilentlyContinue)) {{
     try {{ Start-Process -FilePath $target }} catch {{ Log ("restart failed: " + $_.Exception.Message) }}
   }}
 }} finally {{
@@ -542,9 +545,11 @@ mod tests {
         let pos_verify = body.find("替换前临时文件校验失败").unwrap();
         let pos_swap = body.find("[System.IO.File]::Replace($tmpTarget, $target, $backup)").unwrap();
         assert!(pos_verify < pos_swap);
-        // catch 分支绝不再要求 $target 不存在才回滚，只要备份存在就强制覆盖
+        // catch 分支绝不再要求 $target 不存在才回滚；但只允许在本次替换已发生（$swapped）时回滚
         assert!(!body.contains("-and -not (Test-Path $target)"));
-        assert!(body.contains("if (Test-Path $backup) { Copy-Item $backup $target -Force }"));
+        assert!(body.contains("$swapped = $false"));
+        assert!(body.contains("$swapped = $true"));
+        assert!(body.contains("if ($swapped -and (Test-Path $backup)) { Copy-Item $backup $target -Force }"));
         assert!(body.contains("$version = '8.1.4'"));
     }
 
@@ -573,7 +578,7 @@ mod tests {
         let orig_bytes = std::fs::read(format!(r"{}\whoami.exe", sys32)).unwrap();
         let new_bytes = std::fs::read(format!(r"{}\hostname.exe", sys32)).unwrap();
 
-        for mode in ["A_bad_sha", "B_partial_target", "C_happy"] {
+        for mode in ["A_bad_sha", "B_partial_target", "C_happy", "D_stale_bak_pre_swap_fail", "E_old_pid_alive"] {
             let app = base.join(mode).join("app");
             let staged = base.join(mode).join("staged");
             std::fs::create_dir_all(&app).unwrap();
@@ -581,6 +586,10 @@ mod tests {
             std::fs::write(app.join("WindowTinter.exe"), &orig_bytes).unwrap();
             std::fs::write(staged.join("WindowTinter.exe"), &new_bytes).unwrap();
             let log_path = app.join("update.log");
+            if mode == "D_stale_bak_pre_swap_fail" {
+                // 预置上一次成功更新遗留的陈旧 .bak：预校验失败时绝不能拿它覆盖当前健康的 $target
+                std::fs::write(app.join("WindowTinter.exe.bak"), b"STALE_OLD_VERSION_BYTES").unwrap();
+            }
 
             let zero_sha = "0".repeat(64);
             let good_sha = hex_sha256(&new_bytes);
@@ -588,16 +597,20 @@ mod tests {
                 &app,
                 &staged,
                 &log_path,
-                999999, // 不存在的旧 PID，立即跳过等待
+                if mode == "E_old_pid_alive" { std::process::id() } else { 999999 },
                 new_bytes.len(),
-                if mode == "A_bad_sha" { &zero_sha } else { &good_sha },
-                "8.1.4",
+                if mode == "A_bad_sha" || mode == "D_stale_bak_pre_swap_fail" { &zero_sha } else { &good_sha },
+                "8.1.5",
             );
             if mode == "B_partial_target" {
                 // 注入「原子替换已完成但后续步骤抛错、$target 存在但已损坏」的故障，验证 catch 强制从 .bak 覆盖回滚
                 body = body.replace("Log \"applied v$version size=$($item.Length) sha=$sha\"",
                     "Set-Content -Path $target -Value 'PARTIAL_CORRUPT' -Force\n  throw 'injected partial failure'\n  Log \"applied v$version size=$($item.Length) sha=$sha\"");
                 assert!(body.contains("injected partial failure"));
+            }
+            if mode == "E_old_pid_alive" {
+                // 缩短超时避免测试等 30 秒；旧进程（当前测试进程）一直存活，触发替换前中止
+                body = body.replace("TotalSeconds -lt 30", "TotalSeconds -lt 0.3");
             }
             let script_path = app.join("apply.ps1");
             let mut out = vec![0xEF, 0xBB, 0xBF];
@@ -628,10 +641,18 @@ mod tests {
             let tmp_path = app.join("WindowTinter.new.tmp");
             assert!(!tmp_path.exists(), "mode={} leftover WindowTinter.new.tmp", tmp_path.display());
 
-            if mode == "C_happy" {
+            if mode == "D_stale_bak_pre_swap_fail" {
+                // 预校验阶段失败时连 .bak 都不应被改写或用于覆盖 $target
+                assert_eq!(
+                    std::fs::read(app.join("WindowTinter.exe.bak")).unwrap(),
+                    b"STALE_OLD_VERSION_BYTES"
+                );
+            } else if mode == "E_old_pid_alive" {
+                assert!(!app.join("WindowTinter.exe.bak").exists(), "pre-swap failure must not create .bak");
+            } else if mode == "C_happy" {
                 // 证明 ReplaceFile 备份的就是替换前的旧 exe
                 let bak_bytes = std::fs::read(app.join("WindowTinter.exe.bak")).unwrap();
-                assert_eq!(bak_bytes, orig_bytes, "ReplaceFile backup must be the original exe");
+                assert_eq!(bak_bytes, orig_bytes);
             } else {
                 assert!(!app.join("WindowTinter.exe.bak").exists() && mode == "A_bad_sha"
                     || app.join("WindowTinter.exe.bak").exists() && mode == "B_partial_target");

@@ -280,7 +280,14 @@ pub fn register_class(
         cbWndExtra: 0,
         hInstance: h_instance,
         hIcon: HICON::default(),
-        hCursor: HCURSOR::default(),
+        // 类光标必须是有效默认箭头，不能为 NULL（否则 DefWindow 在客户区设置空光标导致旧光标残留）
+        hCursor: unsafe {
+            windows::Win32::UI::WindowsAndMessaging::LoadCursorW(
+                HINSTANCE::default(),
+                windows::Win32::UI::WindowsAndMessaging::IDC_ARROW,
+            )
+            .unwrap_or_default()
+        },
         hbrBackground: windows::Win32::Graphics::Gdi::HBRUSH::default(),
         lpszMenuName: windows::core::PCWSTR::null(),
         lpszClassName: windows::core::PCWSTR(name.as_ptr()),

@@ -1,6 +1,6 @@
 [package]
 name = "WindowTinter"
-version = "8.1.4"
+version = "8.1.5"
 edition = "2021"
 authors = ["Simiely"]
 description = "暗幕 WindowTinter - Rust 原生单文件版"

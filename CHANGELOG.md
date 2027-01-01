@@ -2,6 +2,17 @@
 
 版本号唯一来源为 `Cargo.toml` 的 `package.version`（运行时显示 `env!("CARGO_PKG_VERSION")`，PE 资源版本由 `build.rs` 自动生成）。
 
+## v8.1.5 — 2027-01-01
+
+第 3 轮场景走查（奥卡姆剃刀 + 官方契约 + 本机实测复审）修复版。闭环 5 个新问题（3 项核心根因统一在「进程终止与残留状态」因果链上），奥卡姆拒绝 1 项非必要改动（P-22）。坑库详见 `docs/09-pitfalls.md`，报告见 `docs/walkthrough/report.md`。
+
+### 关键修复
+- **P-19 边框拖拽后光标卡在缩放箭头**（用户实测反馈）：`register_class` 默认光标由 NULL 改为标准箭头；新增 `WM_SETCURSOR` 处理与非拖拽 `WM_MOUSEMOVE` 光标同步；松手释放捕获立即恢复箭头；边框判据 `border_hit_ht` 与 `nc_hit_test` 共用。
+- **P-17 外部终止被当成「最小化到托盘」导致超时强杀**：`Alt+F4` 改为拦截 `WM_SYSCOMMAND(SC_CLOSE)` 保持用户托盘偏好；外部 `WM_CLOSE`（普通 `taskkill`、任务管理器对可见窗口、重启管理器补发）直接完整还原目标并退出；补齐 `WM_QUERYENDSESSION` / `WM_ENDSESSION` 关机注销契约。
+- **P-18 强杀/断电后目标残留半透明被误当原始状态**：新增目标窗口属性 `WindowTinter.DimGuard.v1`（`SetPropW` 编码 56 位原 LWA 快照，跨进程实测一致），压暗前打标、统一恢复原亮度入口清标；重启捕获发现上次异常退出的残留标记先按快照还原真原状态再走正常捕获。无外部守护进程、无磁盘恢复文件对账。
+- **P-20 在线更新预校验失败误用陈旧 `.bak` 覆盖健康程序**：更新脚本引入 `$swapped` 标志，仅在本次原子替换真正完成后才允许 `catch` 从本次备份回滚，旧进程仍存活时也不重复拉起副本；真实脚本宿主故障注入扩至 5 组。
+- **P-21** Win10 无 DWM 圆角时的 `SetWindowRgn` 回退区域随窗口缩放和 DPI 变化自动重算（`WM_SIZE`）。
+
 ## v8.1.4 — 2027-01-01
 
 场景走查（`scenario-walkthrough` v3）+ 根因复审修复版。共闭环 15 项已确认问题，排除 1 项误报候选（P-11），详细证据与坑库见 `docs/09-pitfalls.md` 与 `docs/walkthrough/`。

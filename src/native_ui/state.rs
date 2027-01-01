@@ -7,7 +7,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::{CloseHandle, HANDLE, HGLOBAL, HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HGLOBAL, HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MonitorFromWindow, SetWindowRgn, MONITORINFO, MONITOR_DEFAULTTONEAREST,
 };
@@ -191,6 +191,37 @@ pub struct NativeApp {
     pub resize_origin: (i32, i32, i32, i32, i32, i32),
     pub hotkey_registered: bool,
     pub checking_update: bool,
+    /// Win10 无 DWM 圆角时的 SetWindowRgn 回退：尺寸变化后需按新尺寸重算圆角区域
+    pub region_round_fallback: bool,
+}
+
+/// 与 `nc_hit_test` 共用的边缘命中判据（6 DIP 边框），避免光标与命中测试两套阈值分叉
+pub fn border_hit_ht(lx: i32, ly: i32, w: i32, h: i32, dpi: u32) -> Option<u32> {
+    let b = ((6.0 * dpi.max(96) as f32 / 96.0).round() as i32).max(4);
+    if lx < b && ly < b { return Some(HTTOPLEFT); }
+    if lx >= w - b && ly < b { return Some(HTTOPRIGHT); }
+    if lx < b && ly >= h - b { return Some(HTBOTTOMLEFT); }
+    if lx >= w - b && ly >= h - b { return Some(HTBOTTOMRIGHT); }
+    if lx < b { return Some(HTLEFT); }
+    if lx >= w - b { return Some(HTRIGHT); }
+    if ly < b { return Some(HTTOP); }
+    if ly >= h - b { return Some(HTBOTTOM); }
+    None
+}
+
+/// 按命中测试代码映射系统光标：边框用对应缩放光标，客户区/标题栏统一回到标准箭头
+pub fn cursor_id_for_ht(ht: u32) -> PCWSTR {
+    if ht == HTLEFT || ht == HTRIGHT {
+        IDC_SIZEWE
+    } else if ht == HTTOP || ht == HTBOTTOM {
+        IDC_SIZENS
+    } else if ht == HTTOPLEFT || ht == HTBOTTOMRIGHT {
+        IDC_SIZENWSE
+    } else if ht == HTTOPRIGHT || ht == HTBOTTOMLEFT {
+        IDC_SIZENESW
+    } else {
+        IDC_ARROW
+    }
 }
 
 /// 删除索引 removed 后，将原先记录的卡片索引映射到新位置：自身被删 → None，其后卡前移一位
@@ -330,7 +361,8 @@ pub fn run_native(config_path: Option<PathBuf>, mutex_name: &str, start_hidden: 
         }
     }
     crate::win32::dwm::set_dark_titlebar(hwnd, true);
-    if !crate::win32::dwm::apply_panel_corners(hwnd) {
+    let corners_ok = crate::win32::dwm::apply_panel_corners(hwnd);
+    if !corners_ok {
         // Win10 回退：区域圆角（不影响内部 ClearType 文字）
         unsafe {
             if let Some(r) = window::get_window_rect(hwnd) {
@@ -389,6 +421,7 @@ pub fn run_native(config_path: Option<PathBuf>, mutex_name: &str, start_hidden: 
         resize_origin: (0, 0, 0, 0, 0, 0),
         hotkey_registered: false,
         checking_update: false,
+        region_round_fallback: !corners_ok,
     });
     APP_PTR.with(|c| c.set(&mut *app as *mut NativeApp));
     let hotkey_ok = unsafe { RegisterHotKey(hwnd, HOTKEY_GLOBAL, MOD_ALT | MOD_NOREPEAT, VK_D.0 as u32) }.is_ok();
@@ -541,6 +574,29 @@ impl NativeApp {
             self.balloon_shown = true;
             if let Some(tray) = self.tray.as_mut() {
                 tray.show_balloon("暗幕仍在运行", "压暗效果继续生效；点击右下角托盘图标重新打开面板。");
+            }
+        }
+    }
+
+    fn apply_cursor_for_ht(&self, ht: u32) {
+        let id = cursor_id_for_ht(ht);
+        unsafe {
+            if let Ok(cur) = LoadCursorW(HINSTANCE::default(), id) {
+                let _ = SetCursor(cur);
+            }
+        }
+    }
+
+    fn apply_fallback_region(&self, hwnd: HWND) {
+        if let Some(r) = window::get_window_rect(hwnd) {
+            let w = r.width().max(1);
+            let h = r.height().max(1);
+            let dpi = window::get_dpi_for_window(hwnd).max(96);
+            // CreateRoundRectRgn 最后两参为椭圆宽高（直径）：16 DIP 直径对应约 8 DIP 圆角半径
+            let ellipse = ((16.0 * dpi as f32 / 96.0).round() as i32).max(4);
+            let rgn = crate::win32::layered::create_round_rect_rgn(w, h, ellipse);
+            if !rgn.0.is_null() {
+                unsafe { let _ = SetWindowRgn(hwnd, rgn, true); };
             }
         }
     }
@@ -1254,6 +1310,14 @@ impl NativeApp {
                 }
                 return window::def_window_proc(hwnd, msg, wparam, lparam);
             }
+            WM_SETCURSOR => {
+                if self.resize_ht != 0 {
+                    return LRESULT(1); // 拖拽缩放期间保持当前光标，不被系统改写
+                }
+                let ht = (lparam.0 & 0xFFFF) as u32;
+                self.apply_cursor_for_ht(ht);
+                return LRESULT(1);
+            }
             WM_MOUSEMOVE => {
                 let x = (lparam.0 & 0xFFFF) as i16 as i32;
                 let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
@@ -1303,6 +1367,14 @@ impl NativeApp {
                     dwHoverTime: 0,
                 };
                 unsafe { let _ = TrackMouseEvent(&mut tme); }
+                // WM_MOUSEMOVE 不走 DefWindowProc，非拖拽移动时必须自行把光标切回箭头/对应边框光标
+                let mut cr = windows::Win32::Foundation::RECT::default();
+                unsafe { let _ = GetClientRect(hwnd, &mut cr); };
+                let dpi = window::get_dpi_for_window(hwnd).max(96);
+                let cw = (cr.right - cr.left).max(1);
+                let ch = (cr.bottom - cr.top).max(1);
+                let ht = border_hit_ht(x, y, cw, ch, dpi).unwrap_or(HTCLIENT);
+                self.apply_cursor_for_ht(ht);
                 let changed = self.hover_pos != (x, y);
                 self.hover_pos = (x, y);
                 if let Some((kind, tr)) = self.active_slider {
@@ -1346,6 +1418,8 @@ impl NativeApp {
                 if self.resize_ht != 0 {
                     self.resize_ht = 0;
                     unsafe { let _ = ReleaseCapture(); };
+                    // 释放鼠标捕获后系统立即查询光标前，先把残留尺寸光标恢复为箭头
+                    self.apply_cursor_for_ht(HTCLIENT);
                     self.save_window_state();
                     self.engine.save_settings();
                 } else if msg == WM_LBUTTONUP && self.active_slider.take().is_some() {
@@ -1357,6 +1431,7 @@ impl NativeApp {
             WM_CAPTURECHANGED => {
                 if self.resize_ht != 0 {
                     self.resize_ht = 0;
+                    self.apply_cursor_for_ht(HTCLIENT);
                     self.save_window_state();
                     self.engine.save_settings();
                 }
@@ -1412,12 +1487,32 @@ impl NativeApp {
                 if msg == WM_EXITSIZEMOVE {
                     self.save_window_state();
                     self.engine.save_settings();
+                } else if self.region_round_fallback && wparam.0 != 1 {
+                    // wparam != SIZE_MINIMIZED(1)：Win10 圆角回退区域随新窗口尺寸重算
+                    self.apply_fallback_region(hwnd);
                 }
                 window::invalidate_rect(self.hwnd);
                 return LRESULT(0);
             }
-            WM_CLOSE => {
+            WM_SYSCOMMAND if (wparam.0 as u32 & 0xFFF0) == SC_CLOSE => {
+                // 用户主动 Alt+F4 / 系统菜单关闭：尊重 minimize_to_tray 偏好（自绘最小化按钮走 Action::HidePanel）
                 self.request_close();
+                return LRESULT(0);
+            }
+            WM_CLOSE => {
+                // 外部终止请求（普通 taskkill、任务管理器对可见窗口、重启管理器补发）：完整还原目标状态后退出，
+                // 绝不能只隐藏到托盘而让对方超时后 TerminateProcess 强杀导致 LWA 残留。
+                self.quit_now();
+                return LRESULT(0);
+            }
+            WM_QUERYENDSESSION => {
+                // 官方契约：立即返回 TRUE，不阻塞关机；实际清理延后到 WM_ENDSESSION
+                return LRESULT(1);
+            }
+            WM_ENDSESSION => {
+                if wparam.0 != 0 {
+                    self.quit_now();
+                }
                 return LRESULT(0);
             }
             WM_TIMER => {
@@ -1488,14 +1583,9 @@ impl NativeApp {
         let h = wr.bottom - wr.top;
         let dpi = window::get_dpi_for_window(self.hwnd).max(96);
         let b = ((6.0 * dpi as f32 / 96.0).round() as i32).max(4);
-        if lx < b && ly < b { return HTTOPLEFT as isize; }
-        if lx >= w - b && ly < b { return HTTOPRIGHT as isize; }
-        if lx < b && ly >= h - b { return HTBOTTOMLEFT as isize; }
-        if lx >= w - b && ly >= h - b { return HTBOTTOMRIGHT as isize; }
-        if lx < b { return HTLEFT as isize; }
-        if lx >= w - b { return HTRIGHT as isize; }
-        if ly < b { return HTTOP as isize; }
-        if ly >= h - b { return HTBOTTOM as isize; }
+        if let Some(ht) = border_hit_ht(lx, ly, w, h, dpi) {
+            return ht as isize;
+        }
         let hh = (HEADER_H_DIP as f32 * dpi as f32 / 96.0).round() as i32;
         if ly >= b && ly < hh {
             for hit in &self.hits {
@@ -1522,4 +1612,29 @@ pub unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpa
             (&mut *p).handle_message(hwnd, msg, wparam, lparam)
         }
     })
+}
+
+#[cfg(test)]
+mod cursor_mapping_tests {
+    use super::*;
+
+    #[test]
+    fn interior_and_caption_map_to_arrow_and_border_to_size_cursors() {
+        assert!(cursor_id_for_ht(HTCLIENT).0 == IDC_ARROW.0);
+        assert!(cursor_id_for_ht(HTCAPTION).0 == IDC_ARROW.0);
+        assert!(cursor_id_for_ht(HTLEFT).0 == IDC_SIZEWE.0);
+        assert!(cursor_id_for_ht(HTRIGHT).0 == IDC_SIZEWE.0);
+        assert!(cursor_id_for_ht(HTTOP).0 == IDC_SIZENS.0);
+        assert!(cursor_id_for_ht(HTBOTTOMRIGHT).0 != IDC_ARROW.0);
+    }
+
+    #[test]
+    fn border_hit_shared_threshold_keeps_inside_arrow() {
+        // 385x720 窗口，96 DPI 下 6px 边框：中心与靠近边缘内侧均不得误判为边框
+        assert_eq!(border_hit_ht(190, 300, 385, 720, 96), None);
+        assert_eq!(border_hit_ht(6, 300, 385, 720, 96), None);
+        assert_eq!(border_hit_ht(5, 300, 385, 720, 96), Some(HTLEFT));
+        assert_eq!(border_hit_ht(379, 300, 385, 720, 96), Some(HTRIGHT));
+        assert_eq!(border_hit_ht(0, 0, 385, 720, 96), Some(HTTOPLEFT));
+    }
 }

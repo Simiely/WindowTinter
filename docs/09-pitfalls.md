@@ -121,3 +121,61 @@
 - **原因**：「打开配置目录」「打开 GitHub」忽略 `ShellExecuteW` 返回值（微软官方规范：返回值 `> 32` 才表示成功）；`restore_target_state` 有 4 处 `let _ =` 丢弃 `SetLayeredWindowAttributes` / `set_window_ex_style` / `set_window_pos` 结果，违背 `effect_applier` 文件头「任何 Win32 失败只记录」的自身契约。
 - **解决**：`ShellExecuteW` 返回值 `<= 32` 时在底部提示胶囊显示错误码；`restore_layered_state_only` / `restore_target_state` 全部 Win32 写失败记录日志。
 - **相关**：S-12、S-16。
+
+## P-17 外部终止请求与 Alt+F4 用户关闭混为一谈，WM_CLOSE 一律最小化到托盘导致超时强杀
+- **状态**：verified（v8.1.5）
+- **现象与权威/实测证据**：
+  1. 本机 `settings.json` 为 `MinimizeToTray: true`（默认即 `true`），旧 `WM_CLOSE` 无条件走 `request_close()` → `hide_panel()`，进程不退出，`engine.shutdown()` 不执行。
+  2. SoftwareManager `app_manager.platform_win` 字节码字符串实证：进程停止策略为「**先普通 taskkill（请求 GUI 正常关闭）→ 超时后强制结束**」。普通 `taskkill /PID`（不带 `/F`）实测返回 `rc=0`（「成功: 给进程发送了终止信号」），即投递 `WM_CLOSE`。
+  3. 微软官方《重启管理器 - 应用程序指南》：「重启管理器还会为**未在处理 WM_ENDSESSION 时关闭**的 GUI 应用发送 WM_CLOSE 消息」；微软官方 `WM_ENDSESSION`/`WM_QUERYENDSESSION` 文档要求收到 `WM_QUERYENDSESSION` 立即返回 TRUE，将清理延后到 `WM_ENDSESSION`。
+  4. v8.1.4 隔离实例实测（PID 34876）：模拟关机序列（`WM_QUERYENDSESSION` 返回 1 → `WM_ENDSESSION(1,LOGOFF)` → 补发 `WM_CLOSE`）1.5s 后 `alive=True`；普通 `taskkill /PID` 后 1.5s 仍 `alive=True`。
+- **根因**：自绘最小化按钮（`Action::HidePanel → hide_panel`）本就不依赖 `WM_CLOSE`，但 `WM_CLOSE` 被当成「用户点关闭」处理；同时缺失 `WM_SYSCOMMAND(SC_CLOSE)` 单独分流与 `WM_QUERYENDSESSION`/`WM_ENDSESSION` 关机契约处理。
+- **解决（统一关闭语义分流，见报告 R-T4 真值表）**：
+  - `WM_SYSCOMMAND` 且 `(wparam & 0xFFF0) == SC_CLOSE`（Alt+F4 / 系统菜单关闭）→ `request_close()`（保留 `minimize_to_tray` 偏好），不调 DefWindowProc 以免派生 `WM_CLOSE`；
+  - 纯外部 `WM_CLOSE`（普通 taskkill、任务管理器对可见窗口结束任务、重启管理器补发）→ `quit_now()`（先 `engine.shutdown` 还原目标 alpha/底板/解锁 ULW 再退出）；
+  - `WM_QUERYENDSESSION` 立即返回 `LRESULT(1)`；`WM_ENDSESSION` 在 `wparam != 0` 时 `quit_now()`。
+- **实测回归（v8.1.5 探针）**：`Alt+F4/SC_CLOSE` → `alive=True, visible=False`；普通 `taskkill /PID` → 1.2s 内退出；仅 `WM_QUERYENDSESSION + WM_ENDSESSION` → 1.2s 内退出。
+- **已知残余边界（不过度设计）**：面板已隐藏到托盘（不可见窗口）时在任务管理器点「结束任务」，微软工程师实测证实 Task Manager 直接 `TerminateProcess`（不发消息、不可拦截）。该场景由 P-18 的下次启动自愈兜底。
+- **相关**：S-11、S-15、S-16、C-04；P-18。
+
+## P-18 强杀/断电后目标窗口残留 LWA 半透明，重启重绑把残留 alpha 误当「原始状态」
+- **状态**：verified（v8.1.5）
+- **跨进程实测铁证**：父进程建测试窗口（消息泵正常驱动），子进程对该窗口设置 `WS_EX_LAYERED` + `SetLayeredWindowAttributes(alpha=128)` 后直接 `os._exit(1)`（无任何清理）：父进程读取仍为 `ex_has_layered=True, GetLWA ok=1, alpha=128, flags=0x2`。LWA 属性属于目标窗口本身，不随压暗进程消亡清除。
+- **连锁后果**：一旦被 SoftwareManager 守卫强杀、任务管理器强杀或断电，目标进程（如常驻 IDE/终端/explorer）未重启，下次暗幕启动 `try_bind_index → capture_original_state` 会把残留的 `WS_EX_LAYERED` 和 `alpha=128` 捕获为 `original_layered=true, original_alpha=128`；此后暂停全局、dim=0%、解绑、退出都只能回到 128，**永远恢复不到 255**，形成二次永久污染。
+- **官方契约证据**：微软 `SetPropW` 文档明确 `hData`（句柄参数）「The data handle can identify any value useful to the application」（可传任意应用自定义值，不要求真内核句柄），且受 UIPI 约束（同级或低完整性窗口可写，被拦截时错误码 5）——与 `SetLayeredWindowAttributes` 权限边界完全一致；`RemovePropW` 文档明确只能移除本进程添加的同名属性。本机跨进程 `SetProp`→子进程 `os._exit`→父进程 `GetProp` 探针读回 56 位整数 `0xa500112233c801` 逐位一致。
+- **拒绝的更复杂方案**：外部看门狗守护进程（违背奥卡姆）、`%TEMP%` 磁盘恢复清单文件（需额外做 PID+窗口类名对账防 HWND 复用误还原，且崩溃时文件写一致性难保证）。
+- **解决（挂在窗口自身的 56 位快照）**：
+  - `effect_applier::sync` 在真正进入压暗分支前 `mark_dim_guard`（仅未打标且 `state_captured` 时写一次），把打标前 `original_layered / original_uses_lwa / LWA flags / original_alpha / original_color_key` 编码进 `WindowTinter.DimGuard.v1` 属性；
+  - 唯一恢复入口 `restore_layered_state_only` 入口统一 `RemovePropW` 清标（暂停、dim=0、解绑、正常退出全覆盖）；
+  - `capture_original_state` 开头发现非空属性且魔数 `0xA5` 校验通过时，按解码出的原状态驱动同一恢复函数把窗口恢复干净并清标，随后继续正常窗口状态捕获。
+- **测试**：`guard_bit_encoding_roundtrip`、`non_layered_target_recovers_after_unclean_kill_on_rebind`（普通窗口模拟强杀→重绑恢复无 `WS_EX_LAYERED` 并可再次压暗/还原）、`lwa_original_alpha_and_colorkey_survive_unclean_kill`（原 LWA alpha=200+colorkey 窗口残留 127 后重绑仍恢复 200 与原色键）。
+- **相关**：S-04、S-07、S-13；P-14、P-17。
+
+## P-19 边框拖拽缩放后鼠标移入窗口仍显示缩放箭头（用户实测反馈）
+- **状态**：verified（v8.1.5）
+- **基线实测**：v8.1.4 探针上把真实光标移到右边框（`GetCursorInfo` 得 `0x10011` = `IDC_SIZEWE`），再移到窗口中心，`GetCursorInfo` 仍为 `0x10011`（`is_arrow=False`）。
+- **根因（微软官方 `WM_SETCURSOR` 契约佐证）**：文档规定「鼠标在窗口内移动且**未捕获鼠标输入**时发送 `WM_SETCURSOR`；`DefWindowProc` 用其把光标设为箭头（非客户区）或注册类光标（客户区）」。本程序三条同时违反常规链路：① `register_class` 的 `hCursor` 为 `NULL`；② 全工程没有 `WM_SETCURSOR`/`SetCursor` 处理；③ `WM_MOUSEMOVE` 直接 `return 0` 绕过 `DefWindowProc`，加上自管缩放 `SetCapture` 期间系统不发 `WM_SETCURSOR`，松手后光标永远没人切回箭头。
+- **解决**：
+  - `win32::window::register_class` 统一设置有效默认光标 `IDC_ARROW`（不再为 NULL）；
+  - 新增纯函数 `cursor_id_for_ht` 与 `border_hit_ht`（与 `nc_hit_test` 共用同一 6 DIP 阈值，杜绝判据分叉）；
+  - `WM_SETCURSOR` 按命中码显式设置箭头/边框光标并返回 `TRUE`（拖拽期间 `resize_ht != 0` 返回 `TRUE` 保持当前光标不被改写）；
+  - `WM_MOUSEMOVE` 非拖拽分支显式刷新光标；`WM_LBUTTONUP`/`WM_CAPTURECHANGED` 结束缩放时立即设回箭头，不等鼠标移动。
+- **实测回归**：右边框上仍为 `sizewe=True`，松手后移入窗口中心立即 `is_arrow=True, sizewe=False`。纯函数单测 `interior_and_caption_map_to_arrow_and_border_to_size_cursors`、`border_hit_shared_threshold_keeps_inside_arrow` 通过。
+- **相关**：C-04 之外的面板窗口生命周期与 `WM_NCHITTEST` 边缘缩放能力。
+
+## P-20 在线更新预校验失败却拿上一次遗留的陈旧 .bak 覆盖健康程序
+- **状态**：verified（v8.1.5）
+- **根因**：P-01 修复时把 `catch` 写成「只要 `.bak` 存在就覆盖 `$target`」，未区分「替换已发生后的失败」与「替换尚未发生的前置失败」。若上次更新遗留 `WindowTinter.exe.bak`（如旧版 8.1.3），本次预校验失败（`.new.tmp` 哈希不符、磁盘满 `Copy-Item` 失败）或旧进程 30 秒未退出而 `throw` 时，会把健康的当前 `$target` 覆盖成旧 `.bak`，并尝试再启动一次。
+- **同类顺带收敛**：`catch` 中重启逻辑在旧进程仍存活时不应重复拉起（依赖单实例兜底也不如不发起）。
+- **解决**：引入单一状态 `$swapped = $false`，仅在 `File.Replace` / `Move-Item` 真正成功后置 `$true`；`catch` 仅当 `$swapped -and (Test-Path $backup)` 才回滚；仅当旧 PID 已不存活时才在 catch 重启 `$target`。
+- **测试**：`apply_script_fault_injection_real_host` 扩至 5 组真实系统宿主执行：新增 `D_stale_bak_pre_swap_fail`（预置陈旧 `.bak` + 错误 sha → `$target` 仍为原健康字节且 `.bak` 原封不动）与 `E_old_pid_alive`（旧 PID 存活触发替换前中止 → `$target` 不变、不生成 `.bak`）。全部通过。
+- **相关**：S-15、S-11 在线更新；P-01、P-15。
+
+## P-21 Win10 无 DWM 圆角时回退 `SetWindowRgn` 固定不变导致缩放/DPI 切换裁边
+- **状态**：verified（v8.1.5）
+- 仅在 `apply_panel_corners`（即 `DWMWA_WINDOW_CORNER_PREFERENCE`）不可用的系统（如 Win10）触发。旧代码只在启动创建固定区域一次，窗口拖拽缩放或跨 DPI `WM_DPICHANGED` 改尺寸后，HRGN 区域仍是旧宽高，窗口右侧/下侧圆角外被裁掉；且原传 16 未按 DPI 缩放。
+- **解决**：新增 `region_round_fallback` 标记，在 `WM_SIZE`（非最小化）统一按当前窗口尺寸与 DPI 重算圆角区域（16 DIP 椭圆直径对应约 8 DIP 半径），同步重绘。Win10 路径已通过编译与逻辑验证（本机 Win11 24H2 `apply_panel_corners` 返回 true 不走此分支）。
+
+## P-22 候选：`SnapshotWorker` 的 done/expired 集合理论无界增长
+- **状态**：rejected（奥卡姆拒改，非用户可见问题）
+- **说明**：`done` 用于 watchdog 与 worker 结果去重，按每天数百次截屏估算长期驻留增长也在百 KB 量级；为防止理论洁癖修改并发去重集合而引入重入/漏判风险不划算。遵循「最小必要修改」原则，本轮明确不改，记录权衡理由。

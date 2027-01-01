@@ -79,6 +79,7 @@ fn main() {
             resize_origin: (0, 0, 0, 0, 0, 0),
             hotkey_registered: true,
             checking_update: false,
+            region_round_fallback: false,
         };
 
         let w = app.render.px(404);

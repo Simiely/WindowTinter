@@ -1,6 +1,6 @@
 # AGENTS.md — 暗幕 WindowTinter（Rust 版）维护基线
 
-> **当前基线**：`v8.1.4`（纯 Rust Win32 + Direct2D/DirectWrite 自绘单文件版）。版本号唯一来源 `Cargo.toml` 的 `package.version`（PE 资源版本由 `build.rs` 生成）。原 C#/WPF 版本冻结在 GitHub 分支 `legacy-wpf`，不再维护。
+> **当前基线**：`v8.1.5`（纯 Rust Win32 + Direct2D/DirectWrite 自绘单文件版）。版本号唯一来源 `Cargo.toml` 的 `package.version`（PE 资源版本由 `build.rs` 生成）。原 C#/WPF 版本冻结在 GitHub 分支 `legacy-wpf`，不再维护。
 > **关键坑速查（详细证据见 `docs/09-pitfalls.md`）**：
 > 1. **分层窗口两范式不可混还原（P-14）**：对纯 `UpdateLayeredWindow` 窗口调用 `SetLayeredWindowAttributes` 会锁死其后续 ULW 绘制（微软官方明确说明）。所有恢复原亮度/还原状态必须走 `effect_applier::restore_layered_state_only` 统一入口：纯 ULW 窗口清除重设 `WS_EX_LAYERED` 解锁，绝不调 `SetLayeredWindowAttributes` 收尾。新增「恢复原透明度」代码禁止绕过该入口直接调 `set_target_alpha(255)`。
 > 2. **更新替换必须同卷原子替换（P-01/P-15）**：禁止直接 `Copy-Item` 覆盖正式 exe 再校验。必须先用同目录 `WindowTinter.new.tmp`（与目标同卷，且 `.tmp` 后缀命中 SoftwareManager `BUILTIN_EXCLUDES`）校验哈希，再 `[System.IO.File]::Replace` 原子替换并保留 `WindowTinter.exe.bak` 备份，回滚不判断 `$target` 是否存在。脚本/staging/日志放 `%TEMP%\WindowTinter.Update`，不放安装目录 `update/`。注意本机安装目录在 D: 盘、TEMP 在 C: 盘，跨卷不可 `ReplaceFile`。
@@ -8,6 +8,9 @@
 > 4. **持久化不得静默失败（P-02）**：`Settings::save_to` / `apply_start_with_windows` 返回 `bool`；UI 不得在引擎失败未确认前弹「已开启自启/已切换持久化成功」提示，统一走 `engine.save_settings()` 限频告警。
 > 5. **自身窗口排除用 PID（P-04）**：拾取器判断「自家窗口」用 `win32::window::is_own_process_window`（PID 比对），不要维护类名硬编码列表；引擎 `add_target_from_hwnd` 只拒自身 UI 类名，以便测试宿主同进程目标可绑定。
 > 6. **HWND 可复用**：不要长期按裸 HWND 缓存资源不清理（微软 `IsWindow` 备注明确回收机制）。
+> 7. **关闭消息分流（P-17）**：`Alt+F4` 走 `WM_SYSCOMMAND(SC_CLOSE)` → `request_close()`（保留最小化到托盘）；外部 `WM_CLOSE`（普通 `taskkill` 等）与 `WM_ENDSESSION` 必须 `quit_now()` 完整还原退出；`WM_QUERYENDSESSION` 立即返回 TRUE。严禁把外部 `WM_CLOSE` 再藏回托盘导致被超时强杀。
+> 8. **强杀残留自愈（P-18）**：压暗前在目标窗口 `SetPropW("WindowTinter.DimGuard.v1")` 记录原 LWA 快照（纯整数编码），统一恢复入口 `restore_layered_state_only` 负责 `RemovePropW` 清标；`capture_original_state` 遇到残留标先按快照还原真原状态再捕获。切勿绕过恢复入口直接改 alpha。
+> 9. **光标与 Win10 圆角（P-19/P-21）**：类光标默认 `IDC_ARROW`（非 NULL）；自定义 `WM_MOUSEMOVE` 不走 DefWindowProc，必须配合 `WM_SETCURSOR` 与释放捕获重置光标；Win10 `SetWindowRgn` 回退靠 `WM_SIZE` 按新尺寸/DPI 重算。
 
 ## 构建与测试
 - 离线环境前缀：`RUSTUP_HOME=C:/Users/wandou/.rustup`、`CARGO_HOME=C:/Users/wandou/.cargo`、`PATH` 加入 `/c/Users/wandou/.cargo/bin`，命令加 `--offline`。

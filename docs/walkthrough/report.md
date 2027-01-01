@@ -93,3 +93,73 @@
   2. 新发现递减：第 1 轮 11 项确认问题 → 根因复审轮新增核心根因缺陷 P-14、边界 P-13 及同类收敛项，逐项以官方文档/本机实测证据闭环修复，未遗留未解 🔴；后续复核未再发现新的 🔴。
   3. 回归全绿：是（单测 + 集成测试 + 真实面板冒烟全绿）。
   4. 探索会话：第 1 轮 E-1/E-2 发现问题已闭环；第 2 轮 E-3/E-4（输入边界、异步队列、持久化蔓延、范式恢复）发现的问题亦全部闭环或给出带证据的奥卡姆取舍说明（P-06 残余风险已明确记录，无隐瞒）。
+
+---
+
+# 第 3 轮走查：v8.1.4 基线复审与用户实测光标 bug 闭环（v8.1.5）
+
+> 日期：2027-01-01 ｜ 走查基线：`v8.1.4`（提交 `288611d`）→ 修复基线：`v8.1.5`
+> 方法：`scenario-walkthrough` v3 交叉链复审 + 用户实时反馈场景（S-CUR 边框拖拽光标）+ 官方文档契约 + 隔离进程物理输入/终止信号实测。
+> 用户追加要求：按奥卡姆剃刀复审修复方案本身，用证据决定取舍，拒绝过度设计。
+
+## 1. 本轮总体结论
+
+上一轮（v8.1.4）的 P-01～P-16 修复项复核仍在位（P-14 ULW 解锁与 P-15 路径隔离未回退），但**沿「外部终止 → 进程死亡 → 重启重绑」这条跨进程生命周期链往深挖一层**发现了同一个根因引出的连锁后果，加上用户当场反馈的光标问题，共确认 **5 个新问题**（2 🔴、2 🟡、1 🟢/⚪），全部在 v8.1.5 闭环并验证。另证伪/拒改候选 3 项。
+
+## 2. 问题清单（B8 分级与 L×I 风险分）
+
+| 编号 | 级别 | L×I | 位置与剧本映射 | 问题与后果 | 状态 |
+|---|---|---|---|---|---|
+| P-17 | 🔴 真缺陷 | 4×4=**16** | C-04 / S-11,S-15,S-16 / `state.rs` `WM_CLOSE` | `MinimizeToTray=True` 时 `WM_CLOSE` 只藏面板。普通 `taskkill`（实测投递 `WM_CLOSE`）与关机/重启管理器补发 `WM_CLOSE` 都触发不了退出清理 → 对方超时 `TerminateProcess` 强杀 → `engine.shutdown` 不执行。 | 已修复（verified） |
+| P-18 → **P-18** | 🔴 真缺陷 | 4×4=**16** | S-04,S-07,S-13 / `effect_applier::capture_original_state` | 目标窗口 LWA alpha 属于窗口本身，跨进程实测子进程 `os._exit(1)` 后窗口仍残留 `alpha=128`。重启重绑把 128 当 `original_alpha`，此后**永远回不到 255**。 | 已修复（verified） |
+| P-19 | 🟡 UX | 5×2=**10** | 面板边缘缩放 / `register_class`、`WM_MOUSEMOVE`、缺 `WM_SETCURSOR` | 用户反馈「拖动边框后鼠标在窗口内显示拖动的箭头」。基线探针实测移入中心仍为 `IDC_SIZEWE`；`hCursor=NULL` + `WM_MOUSEMOVE` 不走 DefWindowProc + `SetCapture` 期间无 `WM_SETCURSOR` 共同造成。 | 已修复（verified） |
+| P-20 | 🟡 边界 | 2×5=**10** | S-15 / `update/mod.rs` `catch` 分支 | P-01 回滚写得过宽：预校验失败或旧进程未退出（尚未动 `$target`）时也用上次遗留的陈旧 `WindowTinter.exe.bak` 覆盖当前健康 `$target` 并尝试重启。 | 已修复（verified） |
+| P-21 | ⚪/🟢 平台回退 | 2×3=**6** | 多 DPI / Win10 兼容 / `WM_DPICHANGED`、自定义缩放 | 仅 Win10 无 DWM 圆角回退路径：启动设一次固定 `SetWindowRgn` 后不重算，拉伸或跨 DPI 改尺寸后右下被裁。 | 已修复（verified） |
+
+## 3. 奥卡姆剃刀复审：方案本身的取舍与证据
+
+| 方案 / 候选假设 | 证据 | 决策 |
+|---|---|---|
+| **抽 `SetPropW` 属性快照 vs 外部看门狗进程 vs `%TEMP%` 恢复文件** | ① 官方 `SetPropW` 文档：`hData` 允许任意应用值；受 UIPI 约束（同级或低完整性窗口可写），与 `SetLayeredWindowAttributes` 权限域一致；② 本机跨进程探针：子进程写后 `os._exit(1)`，父进程读回 `0xa500112233c801` 逐位一致；③ 属性挂在窗口自身，窗口销毁由系统管理，无需 PID/HWND 复用对账，而恢复文件必须额外对账 HWND 回收。 | **采用 `SetPropW` 快照 + 复用唯一恢复入口 `restore_layered_state_only` 清标/恢复**。拒绝外部看门狗守护进程，拒绝额外磁盘文件对账子系统。 |
+| `WM_CLOSE` 直接全部退出（不分流 `Alt+F4`） | 官方 `WM_SYSCOMMAND` 文档：`wParam & 0xFFF0 == SC_CLOSE` 是用户系统命令入口，`DefWindowProc` 才会派生 `WM_CLOSE`。自绘最小化按钮走 `Action::HidePanel` 不依赖 `WM_CLOSE`。 | **按消息来源分流（见 R-T4）**，既不误伤 `Alt+F4` 托盘习惯，又保证外部终止清理退出。 |
+| 隐藏窗口在任务管理器「结束任务」用注入/钩子强行捕获 `TerminateProcess` | 微软官方问答与工程师实测确认：`TerminateProcess` 不会给进程发任何窗口消息，强制结束无法可靠拦截。 | **不做过度的进程注入钩子**，用 P-18 窗口快照在下次启动自愈兜底（低成本、100% 状态一致）。 |
+| 候选：`WM_PAINT` 没有 `BeginPaint` 会空转重绘 | 回读 `render.rs` `present()`：`BeginPaint` → `BitBlt` → `EndPaint` 完整成对。 | **证伪（rejected）**，不修改。 |
+| 候选：跨 DPI 切换后缩略图纹理分辨率过期 | `WM_DPICHANGED` 触发窗口尺寸改变，下一次 `WM_PAINT` 调 `resize_surface`，其中 `self.dpi != dpi` 会返回 `true` 并清空 `self.thumbs` 重新抓图。 | **证伪（rejected）**，不修改。 |
+| P-22：`SnapshotWorker` 的 `done`/`expired` 集合无界增长 | 去重需要保留已完成 ID，按每天数百次抓图估算增长为百 KB 量级，远不构成用户可见问题。 | **奥卡姆拒改（rejected）**，记录权衡不改动并发去重逻辑。 |
+
+## 4. 规则真值表 R-T4：关闭与终止消息分流（v8.1.5）
+
+| 触发来源 | 窗口消息 | 动作 | `minimize_to_tray` 偏好 | 执行 `engine.shutdown` 还原 | 进程是否退出 |
+|---|---|---|---|---|---|
+| 用户点自绘最小化按钮 | 无（`Action::HidePanel`） | `hide_panel()` | 总是最小化 | 否 | 否 |
+| 用户按 `Alt+F4` / 系统菜单关闭 | `WM_SYSCOMMAND` (`SC_CLOSE`) | `request_close()` | 是→藏托盘；否→退出 | 仅否时执行 | 取决于偏好 |
+| 普通 `taskkill /PID`（不带 `/F`） | 外部 `WM_CLOSE` | `quit_now()` | 忽略，必须清理退出 | 是 | 是 |
+| 任务管理器结束可见窗口任务（第一步） | 外部 `WM_CLOSE` | `quit_now()` | 忽略，必须清理退出 | 是 | 是 |
+| Windows 关机 / 注销 / 重启管理器 | `WM_QUERYENDSESSION` → `WM_ENDSESSION(wParam=1)` | 查询立即返回 `TRUE`；`WM_ENDSESSION` 调 `quit_now()` | 忽略，必须清理退出 | 是 | 是 |
+| 任务管理器对隐藏窗口 / `taskkill /F` / 断电 | `TerminateProcess`（无消息） | 无法捕获；目标窗口残留 LWA | — | 下次启动由 P-18 自愈 | 立即强杀 |
+
+## 5. 状态机时序 5 问（SM-3：自定义边缘缩放与光标捕获）
+
+1. **进入态**：`nc_hit_test` 在 6 DIP 边框内返回 `HTLEFT` 等 → 系统置缩放光标；移入非边框立即由 `WM_SETCURSOR` / `WM_MOUSEMOVE` 恢复箭头。
+2. **捕获态（`SetCapture` + `resize_ht = code`）**：Windows 因捕获不再自动发 `WM_SETCURSOR`（官方文档）；本程序 `WM_SETCURSOR` 在 `resize_ht != 0` 时返回 `TRUE` 且不改光标，保持拖拽视觉。
+3. **释放态（`WM_LBUTTONUP` / `WM_CAPTURECHANGED`）**：统一先清 `resize_ht = 0` → `ReleaseCapture` → 立即 `apply_cursor_for_ht(HTCLIENT)` 把光标改回箭头 → 保存窗口位置尺寸。两条路径覆盖正常松手与 Esc/切窗导致的捕获丢失。
+4. **异常/竞态**：`WM_CAPTURECHANGED` 由系统在窗口销毁或第三方抢捕获时发送，同样重置光标并持久化尺寸；拖动中切到别的 DPI 显示器按 `get_dpi_for_window` 实时算 `min_w/min_h`。
+5. **不可逆副作用**：全程只动自身窗口的宽高与光标句柄（标准共享系统光标，无需释放），退出前 `save_window_state` 已落盘。
+
+## 6. 验证证据汇总（基线 vs 修复后）
+
+| 验证项 | v8.1.4 基线 | v8.1.5 结果 |
+|---|---|---|
+| 物理光标在右边框后再移入窗口中心（`GetCursorInfo`） | 中心仍是 `IDC_SIZEWE` (`0x10011`)，`is_arrow=False` | 边框 `sizewe=True`；真实拖拽松手后移入中心 `is_arrow=True`（`sizewe=False`） |
+| `Alt+F4`（投递 `WM_SYSCOMMAND` `SC_CLOSE`） | 隐藏面板（与外部终止不分流） | `alive=True`、`panel_visible=False`（保留托盘偏好） |
+| 普通 `taskkill /PID`（不带 `/F`） | 返回成功，1.5s 后进程仍存活 | 返回成功，1.2s 内进程退出（完整还原） |
+| 关机序列（仅 `WM_QUERYENDSESSION` + `WM_ENDSESSION(1,LOGOFF)`，不补发 `WM_CLOSE`） | 1.5s 后仍存活（原基线连发序列也存活） | 1.2s 内进程退出 |
+| 跨进程 LWA 残留（子进程 `os._exit(1)` 后） | 窗口残留 `alpha=128`，`capture` 会误记为 `original_alpha=128` | `capture_original_state` 先按 `DimGuard` 快照恢复，普通窗口恢复无 `WS_EX_LAYERED`、原 LWA 200+色键窗口恢复 `alpha=200` |
+| 更新脚本预校验失败 + 预置陈旧 `.bak` / 旧进程仍存活 | 原 `catch` 会拿陈旧 `.bak` 覆盖健康 exe | 故障注入组 D/E 验证 `$target` 字节不变、`.bak` 不被误用，5 组全过 |
+| `cargo test --offline` | 33 passed | **38 passed / 0 failed**（35 lib + 2 core_engine + 1 picker_ignore） |
+| 离屏多 DPI 渲染 `dpi_render_check` | 通过 | 96/120/144 DPI 通过（404×720 / 505×900 / 606×1080） |
+
+## 7. 迭代停止准则判断
+
+- 本轮 2 个 🔴、2 个 🟡、1 个 ⚪/🟢 全部修复并回归通过；P-01～P-16 既有回归测试保持全绿。
+- 奥卡姆拒改项与非可拦截强杀残余边界已记录证据与自愈路径。满足「无新增未闭环 🔴/🟡」停止准则，发版 **`v8.1.5`**。
